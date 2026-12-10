@@ -198,6 +198,7 @@ describe('OR outside parentheses', () => {
       },
       gdelt_get_coverage_timeline: {
         kind: 'timeline',
+        reportedResolution: '15min',
         result: [{ label: 'Volume Intensity', data: [{ date: '20261031T120000Z', value: 1 }] }],
       },
       gdelt_get_tone_distribution: {
@@ -206,6 +207,7 @@ describe('OR outside parentheses', () => {
       },
       gdelt_get_coverage_breakdown: {
         kind: 'breakdown',
+        reportedResolution: '15min',
         result: [{ label: 'English', data: [{ date: '20261031T120000Z', value: 1 }] }],
       },
     };

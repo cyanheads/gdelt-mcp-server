@@ -291,6 +291,38 @@ describe('executeMirrorRequest — timelines', () => {
     expect(response.matched).toBe(4);
   });
 
+  it('smooths tone over elapsed grid steps instead of counting observations', async () => {
+    const sparse = await openGkgMirrorFixture();
+    try {
+      const start = at('0000');
+      seedGkgBothFeeds(sparse.handle, gkgSlotsBetween(start, at('0700')));
+      seedGkgSlots(sparse.handle, [{ feed: 'translation', slot: at('0600'), status: 'gap' }]);
+      await seedGkgRows(sparse.store, [
+        themed('u/sparse-a', at('0015'), { tone: 9 }),
+        themed('u/sparse-b', at('0315'), { tone: -3 }),
+        themed('u/sparse-c', at('0500'), { tone: null }),
+        themed('u/sparse-d', at('0615'), { tone: 6 }),
+        themed('u/sparse-e', at('0645'), { tone: 0 }),
+      ]);
+      const response = answered(sparse, {
+        kind: 'timeline',
+        mode: 'timelinetone',
+        plan: plan('theme:TAX_FNCACT'),
+        window: { startDatetime: start, endDatetime: '20261103000000' },
+        smoothing: 3,
+      });
+      expect(response.coverage.missingSlots).toBe(1);
+      expect(response.matched).toBe(5);
+      expect(resultOf(response, 'timeline').result[0]?.data).toEqual([
+        { date: '2026-11-01T03:15:00Z', value: -3 },
+        { date: '2026-11-01T06:15:00Z', value: 6 },
+        { date: '2026-11-01T06:45:00Z', value: 3 },
+      ]);
+    } finally {
+      await sparse.cleanup();
+    }
+  });
+
   it('timelinevolinfo: volume with newest-first references for a filter-only plan', () => {
     const data = resultOf(timeline('timelinevolinfo'), 'timeline').result[0]?.data;
     expect(data?.map((p) => p.articles?.map((a) => a.url))).toEqual([
@@ -485,7 +517,7 @@ describe('executeMirrorRequest — bucket width follows the requested window', (
     await fixture.cleanup();
   });
 
-  const dates = (start: string, end: string) =>
+  const volume = (start: string, end: string) =>
     resultOf(
       answered(fixture, {
         kind: 'timeline',
@@ -494,7 +526,9 @@ describe('executeMirrorRequest — bucket width follows the requested window', (
         window: { startDatetime: start, endDatetime: end },
       }),
       'timeline',
-    ).result[0]?.data.map((p) => p.date);
+    );
+  const dates = (start: string, end: string) =>
+    volume(start, end).result[0]?.data.map((p) => p.date);
 
   it('uses 15-minute buckets under 72 hours (71 h)', () => {
     expect(dates('20261029130000', '20261101120000')).toHaveLength(8);
@@ -525,6 +559,29 @@ describe('executeMirrorRequest — bucket width follows the requested window', (
     expect(dates('20261025115959', '20261101120000')).toEqual(['2026-11-01T00:00:00Z']);
     expect(dates('20261024120000', '20261101120000')).toEqual(['2026-11-01T00:00:00Z']);
   });
+
+  it.each([
+    ['20261029120001', '15min'],
+    ['20261029120000', 'hour'],
+    ['20261025120000', 'hour'],
+    ['20261025115959', 'day'],
+  ])(
+    'reports the requested grid for %s through 20261101120000 despite clipping',
+    (start, expected) => {
+      const end = '20261101120000';
+      expect(volume(start, end).reportedResolution).toBe(expected);
+      const response = answered(fixture, {
+        kind: 'breakdown',
+        mode: 'timelinelang',
+        plan: plan('unknownword'),
+        window: { startDatetime: start, endDatetime: end },
+      });
+      expect(resultOf(response, 'breakdown')).toMatchObject({
+        reportedResolution: expected,
+        result: [],
+      });
+    },
+  );
 });
 
 // ─── Tone histogram ───────────────────────────────────────────────────────────

@@ -1439,9 +1439,9 @@ describe('each DOC call', () => {
         ),
       empty: { timeline: [{ series: 'Volume Intensity', data: [] }] },
       request: { kind: 'timeline', mode: 'timelinevolraw', smoothing: 3 },
-      seriesAnswer: true,
       answer: {
         kind: 'timeline',
+        reportedResolution: '15min',
         result: [
           {
             label: 'Volume Intensity',
@@ -1471,9 +1471,9 @@ describe('each DOC call', () => {
         routeBreakdown({ query: 'theme:TAX_FNCACT', mode: 'timelinesourcecountry', ...SHORT }, ctx),
       empty: {},
       request: { kind: 'breakdown', mode: 'timelinesourcecountry' },
-      seriesAnswer: true,
       answer: {
         kind: 'breakdown',
+        reportedResolution: '15min',
         result: [
           {
             label: 'Germany Volume Intensity',
@@ -1516,9 +1516,11 @@ describe('each DOC call', () => {
       const { kind: _, ...mapped } = call.answer as MirrorResult & {
         excludedWithoutCountry?: number;
       };
-      // A timeline or breakdown answer is its series, with no resolution DOC reported.
       expect(value).toEqual({
-        result: 'seriesAnswer' in call ? { series: mapped.result } : mapped.result,
+        result:
+          'reportedResolution' in call.answer
+            ? { series: mapped.result, reportedResolution: call.answer.reportedResolution }
+            : mapped.result,
         standIn: {
           standsInFor: 'rate_limited',
           matched: 3,
@@ -1613,7 +1615,9 @@ describe('each DOC call', () => {
   });
 
   it('asks the mirror for the whole longer timespan on a timeline call', async () => {
-    const mirror = attachMirror({ respond: answered({ kind: 'timeline', result: [] }, 0) });
+    const mirror = attachMirror({
+      respond: answered({ kind: 'timeline', reportedResolution: 'day', result: [] }, 0),
+    });
     answerDoc(() => refused);
 
     await settle(

@@ -10,7 +10,7 @@
  */
 
 import type { SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
-import { normalizeGdeltDate } from '../gdelt/date-resolution.js';
+import { type DocDateResolution, normalizeGdeltDate } from '../gdelt/date-resolution.js';
 import type {
   ArticleSearchResult,
   BreakdownSeries,
@@ -74,10 +74,11 @@ function toIso(stamp: string): string {
  * DOC's timeline step for the requested window: under 72 hours → 15 minutes, 72 hours to one
  * week → hour, longer → day. UTC buckets, labelled by their start.
  */
-function bucketWidth(window: MirrorWindow): number {
+function bucketStep(window: MirrorWindow): { widthMs: number; resolution: DocDateResolution } {
   const length = toMs(window.endDatetime) - toMs(window.startDatetime);
-  if (length < 72 * HOUR_MS) return GKG_SLOT_MS;
-  return length <= 7 * DAY_MS ? HOUR_MS : DAY_MS;
+  if (length < 72 * HOUR_MS) return { widthMs: GKG_SLOT_MS, resolution: '15min' };
+  if (length <= 7 * DAY_MS) return { widthMs: HOUR_MS, resolution: 'hour' };
+  return { widthMs: DAY_MS, resolution: 'day' };
 }
 
 /** First and last slot instants (epoch ms) between two 14-digit boundaries, both included. */
@@ -89,13 +90,14 @@ function slotSpan(start: string, end: string): { first: number; last: number } {
 }
 
 /** Folds slots into buckets of one width, caching each slot's bucket. */
-function bucketer(width: number) {
+function bucketer({ widthMs, resolution }: ReturnType<typeof bucketStep>) {
   const cache = new Map<string, string>();
   return {
+    resolution,
     of(stamp: string): string {
       let bucket = cache.get(stamp);
       if (bucket === undefined) {
-        bucket = gkgSlotFromMs(Math.floor(toMs(stamp) / width) * width);
+        bucket = gkgSlotFromMs(Math.floor(toMs(stamp) / widthMs) * widthMs);
         cache.set(stamp, bucket);
       }
       return bucket;
@@ -105,9 +107,9 @@ function bucketer(width: number) {
       const { first, last } = slotSpan(start, end);
       const buckets: string[] = [];
       for (
-        let ms = Math.floor(first / width) * width;
-        ms <= Math.floor(last / width) * width;
-        ms += width
+        let ms = Math.floor(first / widthMs) * widthMs;
+        ms <= Math.floor(last / widthMs) * widthMs;
+        ms += widthMs
       ) {
         buckets.push(gkgSlotFromMs(ms));
       }
@@ -115,9 +117,9 @@ function bucketer(width: number) {
     },
     /** SQL for a row's bucket as a prefix of its slot (`YYYYMMDDHH` for an hour); pad it to 14 digits for the bucket. */
     sql:
-      width === GKG_SLOT_MS
+      widthMs === GKG_SLOT_MS
         ? 'a.date'
-        : width === HOUR_MS
+        : widthMs === HOUR_MS
           ? 'substr(a.date, 1, 10)'
           : 'substr(a.date, 1, 8)',
   };
@@ -413,13 +415,24 @@ function referencesByGroup<K extends string | number>(
   return groups;
 }
 
-/** Trailing mean over `width` points; the leading `width − 1` points are omitted. Other fields ride along. */
-function smooth<T extends { value: number }>(points: T[], width: number | undefined): T[] {
-  if (width === undefined || width < 2) return points;
-  return points.slice(width - 1).map((point, i) => {
-    const sum = points.slice(i, i + width).reduce((total, p) => total + p.value, 0);
-    return { ...point, value: sum / width };
-  });
+/** Trailing mean over grid steps. Missing observations carry no weight and produce no output. */
+function smooth<T extends { value: number }>(points: (T | undefined)[], width = 1): T[] {
+  if (width < 2) return points.filter((point) => point !== undefined);
+  const result: T[] = [];
+  for (let i = width - 1; i < points.length; i++) {
+    const point = points[i];
+    if (point === undefined) continue;
+    let sum = 0;
+    let count = 0;
+    for (let j = i - width + 1; j <= i; j++) {
+      const observation = points[j];
+      if (observation === undefined) continue;
+      sum += observation.value;
+      count++;
+    }
+    result.push({ ...point, value: sum / count });
+  }
+  return result;
 }
 
 /** Decimal places of every value the mirror computes — the precision of GDELT's own normalized values. */
@@ -470,14 +483,14 @@ function toneTimeline(ctx: Context, smoothing: number | undefined): ModeAnswer {
     acc.total += row.total ?? 0;
     byBucket.set(bucket, acc);
   }
-  const points: TimelineDataPoint[] = [];
-  for (const bucket of ctx.buckets.grid(ctx.answered.start, ctx.answered.end)) {
+  const points = ctx.buckets.grid(ctx.answered.start, ctx.answered.end).map((bucket) => {
     const acc = byBucket.get(bucket);
-    if (acc) points.push({ date: toIso(bucket), value: acc.total / acc.toned });
-  }
+    return acc && { date: toIso(bucket), value: acc.total / acc.toned };
+  });
   return {
     answer: {
       kind: 'timeline',
+      reportedResolution: ctx.buckets.resolution,
       result: [
         { label: TIMELINE_LABELS.timelinetone, data: roundValues(smooth(points, smoothing)) },
       ],
@@ -527,6 +540,7 @@ function volumeTimeline(
   return {
     answer: {
       kind: 'timeline',
+      reportedResolution: ctx.buckets.resolution,
       result: [{ label: TIMELINE_LABELS[mode], data: roundValues(smooth(points, smoothing)) }],
     },
     matched: matchRows.reduce((sum, row) => sum + row.n, 0),
@@ -625,6 +639,7 @@ function breakdown(
   return {
     answer: {
       kind: 'breakdown',
+      reportedResolution: ctx.buckets.resolution,
       result: series,
       ...(mode === 'timelinesourcecountry' && { excludedWithoutCountry: matched.unnamed }),
     },
@@ -713,7 +728,7 @@ export function executeMirrorRequest(db: SqliteHandle, req: MirrorRequest): Mirr
     answered,
     rowids,
     where: matchSql(req.plan, answered.start, answered.end, rowids),
-    buckets: bucketer(bucketWidth(req.window)),
+    buckets: bucketer(bucketStep(req.window)),
   };
 
   let mode: ModeAnswer;

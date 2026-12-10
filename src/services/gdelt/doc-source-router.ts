@@ -120,10 +120,7 @@ export function routeArticleSearch(
   });
 }
 
-/**
- * Fetch a coverage or tone timeline. Only a DOC answer carries a `reportedResolution`; the
- * mirror's carries its series alone.
- */
+/** Fetch a coverage or tone timeline, with the source's bucket width when known. */
 export function routeTimeline(
   params: DocTimelineParams,
   ctx: Context,
@@ -140,7 +137,7 @@ export function routeTimeline(
     }),
     fromMirror: (answer) => {
       if (answer.kind !== 'timeline') throw mismatchedAnswer('timeline', answer);
-      return { result: { series: answer.result } };
+      return { result: { series: answer.result, reportedResolution: answer.reportedResolution } };
     },
   });
 }
@@ -161,10 +158,7 @@ export function routeToneDistribution(
   });
 }
 
-/**
- * Fetch a language or source-country breakdown. Only a DOC answer carries a `reportedResolution`;
- * the mirror's carries its series alone.
- */
+/** Fetch a language or source-country breakdown, with the source's bucket width when known. */
 export function routeBreakdown(
   params: DocBreakdownParams,
   ctx: Context,
@@ -182,7 +176,7 @@ export function routeBreakdown(
     fromMirror: (answer) => {
       if (answer.kind !== 'breakdown') throw mismatchedAnswer('breakdown', answer);
       return {
-        result: { series: answer.result },
+        result: { series: answer.result, reportedResolution: answer.reportedResolution },
         ...(answer.excludedWithoutCountry !== undefined && {
           excludedWithoutCountry: answer.excludedWithoutCountry,
         }),

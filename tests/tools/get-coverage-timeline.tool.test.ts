@@ -9,6 +9,10 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { gdeltGetCoverageTimeline } from '@/mcp-server/tools/definitions/get-coverage-timeline.tool.js';
 import * as docServiceModule from '@/services/gdelt/gdelt-doc-service.js';
+import {
+  executeMirrorRequest,
+  readMirrorCoverage,
+} from '@/services/gkg-mirror/gkg-mirror-queries.js';
 import type { MirrorResult } from '@/services/gkg-mirror/types.js';
 import {
   attachMirror,
@@ -33,6 +37,13 @@ import {
   shortWindowAttemptsLines,
   useRoutedDoc,
 } from '../helpers/doc-source-fakes.js';
+import {
+  gkgRow,
+  gkgSlotsBetween,
+  openGkgMirrorFixture,
+  seedGkgBothFeeds,
+  seedGkgRows,
+} from '../helpers/gkg-mirror-fixture.js';
 import { contentText, hrefFor, literalHtml, renderMarkdown } from './markdown-render.js';
 
 const VOLUME_SERIES = [
@@ -1058,6 +1069,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
   const POINT = { date: '2026-10-31T12:00:00Z', value: 2.5 };
   const MIRROR_TIMELINE = {
     kind: 'timeline',
+    reportedResolution: '15min',
     result: [{ label: 'Volume Intensity', data: [POINT] }],
   } satisfies MirrorResult;
   const EMPTY_NOTICE =
@@ -1136,6 +1148,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
 
     const mirrorNotice = `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(result.structuredContent).toEqual({
+      dateResolution: '15min',
       series: [{ label: 'Volume Intensity', data: [POINT], pointCount: 1, peak: POINT }],
       effectiveQuery: 'climate',
       totalCount: 1,
@@ -1159,7 +1172,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
 
   it("keeps the mirror's own sentence, not the overload one, on a mirror tone timeline with no match", async () => {
     attachMirror(
-      mirrorAnswers({ kind: 'timeline', result: [{ label: 'Average Tone', data: [] }] }, 0),
+      mirrorAnswers({ ...MIRROR_TIMELINE, result: [{ label: 'Average Tone', data: [] }] }, 0),
     );
     doc.answerDoc('refuse');
 
@@ -1168,6 +1181,8 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
     const mirrorNotice = `${EMPTY_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(notice(result)).toBe(mirrorNotice);
     expect(contentText(result)).toContain(refusedAttemptsLines('empty'));
+    expect(result.structuredContent).toMatchObject({ dateResolution: '15min' });
+    expect(contentText(result)).toContain('**Date Resolution:** 15min');
     expect(contentText(result).split('\n')).toContain(`> ${mirrorNotice}`);
   });
 
@@ -1175,7 +1190,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
     'ends the notice with the mirror sentences for a query holding $holds, $matched matched, on both surfaces',
     async ({ query, matched, sentences }) => {
       attachMirror(
-        mirrorAnswers(matched > 0 ? MIRROR_TIMELINE : { kind: 'timeline', result: [] }, matched),
+        mirrorAnswers(matched > 0 ? MIRROR_TIMELINE : { ...MIRROR_TIMELINE, result: [] }, matched),
       );
       doc.answerDoc('refuse');
 
@@ -1188,7 +1203,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
 
   it("keeps DOC's empty answer with the overload sentence when the mirror has no match either", async () => {
     attachMirror(
-      mirrorAnswers({ kind: 'timeline', result: [{ label: 'Average Tone', data: [] }] }, 0),
+      mirrorAnswers({ ...MIRROR_TIMELINE, result: [{ label: 'Average Tone', data: [] }] }, 0),
     );
     doc.answerDoc({ body: {} });
 
@@ -1234,6 +1249,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
 
     const mirrorNotice = `${MIRROR_STANDS_IN_FOR.window_too_short} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(result.structuredContent).toEqual({
+      dateResolution: '15min',
       series: [{ label: 'Volume Intensity', data: [POINT], pointCount: 1, peak: POINT }],
       effectiveQuery: 'climate',
       totalCount: 1,
@@ -1520,6 +1536,7 @@ describe('gdelt_get_coverage_timeline missing timesteps (#98)', () => {
       mirrorAnswers(
         {
           kind: 'timeline',
+          reportedResolution: 'hour',
           result: [
             {
               label: 'Volume Intensity',
@@ -1536,16 +1553,94 @@ describe('gdelt_get_coverage_timeline missing timesteps (#98)', () => {
     );
     doc.answerDoc('refuse');
 
-    const result = await runToolContract(gdeltGetCoverageTimeline, {
-      query: 'climate',
-      ...ROUTED_WINDOW,
-    });
+    const input = { query: 'climate', ...ROUTED_WINDOW };
+    const result = await runToolContract(gdeltGetCoverageTimeline, input);
 
     expect(out(result)).toMatchObject({ source: 'gkg_mirror', dateResolution: 'hour' });
     expect(out(result)).not.toHaveProperty('missingTimesteps');
     expect(out(result).notice).toBe(
       `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
     );
+    for (const offset of [0, 1, 2]) {
+      const page = await runToolContract(gdeltGetCoverageTimeline, { ...input, limit: 1, offset });
+      expect(out(page)).toMatchObject({ dateResolution: 'hour', totalCount: 3 });
+      expect(contentText(page)).toContain('**Date Resolution:** hour');
+    }
+  });
+
+  it('reports the mirror grid for a single tone point on both surfaces', async () => {
+    attachMirror(
+      mirrorAnswers(
+        {
+          kind: 'timeline',
+          reportedResolution: '15min',
+          result: [{ label: 'Average Tone', data: [{ date: '2026-10-31T10:00:00Z', value: 0 }] }],
+        },
+        1,
+      ),
+    );
+    doc.answerDoc('refuse');
+    const result = await runToolContract(gdeltGetCoverageTimeline, {
+      query: 'climate',
+      mode: 'tone',
+      ...ROUTED_WINDOW,
+    });
+    expect(out(result)).toMatchObject({ source: 'gkg_mirror', dateResolution: '15min' });
+    expect(contentText(result)).toContain('**Date Resolution:** 15min');
+  });
+
+  it('renders smoothed tone from the mirror SQL on both surfaces', async () => {
+    const fixture = await openGkgMirrorFixture();
+    try {
+      const startDatetime = '20261031100000';
+      const endDatetime = '20261031120000';
+      seedGkgBothFeeds(fixture.handle, gkgSlotsBetween(startDatetime, endDatetime));
+      const row = (id: string, date: string, tone: number) =>
+        gkgRow({
+          url: `https://example.test/${id}`,
+          date,
+          tone,
+          domain: 'example.test',
+          title: 'climate',
+        });
+      await seedGkgRows(fixture.store, [
+        row('a', startDatetime, 9),
+        row('b', '20261031111500', 6),
+        row('c', '20261031114500', 0),
+      ]);
+      attachMirror((req) => executeMirrorRequest(fixture.handle, req), {
+        ready: true,
+        ...readMirrorCoverage(fixture.handle),
+      });
+      doc.answerDoc('refuse');
+
+      const result = await runToolContract(gdeltGetCoverageTimeline, {
+        query: 'climate',
+        mode: 'tone',
+        smoothing: 3,
+        startDatetime,
+        endDatetime,
+      });
+
+      expect(out(result)).toMatchObject({
+        source: 'gkg_mirror',
+        dateResolution: '15min',
+        series: [
+          {
+            label: 'Average Tone',
+            data: [
+              { date: '2026-10-31T11:15:00Z', value: 6 },
+              { date: '2026-10-31T11:45:00Z', value: 3 },
+            ],
+          },
+        ],
+      });
+      expect(contentText(result)).toContain('**Date Resolution:** 15min');
+      expect(contentText(result)).toContain('- 2026-10-31T11:15:00Z: 6');
+      expect(contentText(result)).toContain('- 2026-10-31T11:45:00Z: 3');
+    } finally {
+      await fixture.cleanup();
+    }
   });
 
   /**

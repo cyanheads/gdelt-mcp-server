@@ -1093,8 +1093,14 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
   };
   const MIRROR_BREAKDOWN = {
     kind: 'breakdown',
+    reportedResolution: '15min',
     result: [MIRROR_SERIES],
     excludedWithoutCountry: 12,
+  } satisfies MirrorResult;
+  const EMPTY_MIRROR_BREAKDOWN = {
+    kind: 'breakdown',
+    reportedResolution: '15min',
+    result: [],
   } satisfies MirrorResult;
   const EMPTY_NOTICE =
     'No breakdown data for "climate". Broaden the query, extend the time window, or verify the query operators are correct.';
@@ -1172,6 +1178,7 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
 
     const mirrorNotice = `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE} ${EXCLUDED_SENTENCE}`;
     expect(result.structuredContent).toEqual({
+      dateResolution: '15min',
       topSeries: [
         {
           ...MIRROR_SERIES,
@@ -1204,7 +1211,7 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
   });
 
   it("keeps the mirror's own sentence, not the overload one, on a mirror answer with no match", async () => {
-    attachMirror(mirrorAnswers({ kind: 'breakdown', result: [] }, 0));
+    attachMirror(mirrorAnswers(EMPTY_MIRROR_BREAKDOWN, 0));
     doc.answerDoc('refuse');
 
     const result = await runToolContract(gdeltGetCoverageBreakdown, INPUT);
@@ -1212,6 +1219,8 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
     const mirrorNotice = `${EMPTY_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(notice(result)).toBe(mirrorNotice);
     expect(contentText(result)).toContain(refusedAttemptsLines('empty'));
+    expect(result.structuredContent).toMatchObject({ dateResolution: '15min' });
+    expect(contentText(result)).toContain('**Date Resolution:** 15min');
     expect(contentText(result).split('\n')).toContain(`> ${mirrorNotice}`);
   });
 
@@ -1219,9 +1228,7 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
   it.each(MIRROR_KEYWORD_CASES)(
     'ends the notice with the mirror sentences for a query holding $holds, $matched matched, on both surfaces',
     async ({ query, matched, sentences }) => {
-      attachMirror(
-        mirrorAnswers(matched > 0 ? MIRROR_BREAKDOWN : { kind: 'breakdown', result: [] }, matched),
-      );
+      attachMirror(mirrorAnswers(matched > 0 ? MIRROR_BREAKDOWN : EMPTY_MIRROR_BREAKDOWN, matched));
       doc.answerDoc('refuse');
 
       const result = await runToolContract(gdeltGetCoverageBreakdown, { ...INPUT, query });
@@ -1316,7 +1323,7 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
   });
 
   it("keeps DOC's empty answer with the overload sentence when the mirror has no match either", async () => {
-    attachMirror(mirrorAnswers({ kind: 'breakdown', result: [] }, 0));
+    attachMirror(mirrorAnswers(EMPTY_MIRROR_BREAKDOWN, 0));
     doc.answerDoc({ body: {} });
 
     const result = await runToolContract(gdeltGetCoverageBreakdown, INPUT);
@@ -1783,6 +1790,7 @@ describe('gdelt_get_coverage_breakdown missing timesteps (#98)', () => {
       mirrorAnswers(
         {
           kind: 'breakdown',
+          reportedResolution: 'hour',
           result: [
             {
               label: 'France Volume Intensity',

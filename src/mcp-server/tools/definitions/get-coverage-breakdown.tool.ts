@@ -263,9 +263,7 @@ export const gdeltGetCoverageBreakdown = tool('gdelt_get_coverage_breakdown', {
       .enum(['15min', 'hour', 'day'])
       .optional()
       .describe(
-        'Temporal resolution of data points — 15min, hour, or day — as GDELT reports it, or else ' +
-          'inferred from the spacing of the returned timesteps. Omitted when GDELT reports none and ' +
-          'fewer than two distinct timesteps came back.',
+        'UTC bucket width (15min, hour, or day). The local GKG mirror chooses it from the requested span. DOC uses its reported width when available, then infers it from returned timesteps. Omitted when DOC reports no width and returns fewer than two distinct timesteps.',
       ),
     missingTimesteps: z
       .number()

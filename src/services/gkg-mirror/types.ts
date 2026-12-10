@@ -6,6 +6,7 @@
  * @module services/gkg-mirror/types
  */
 
+import type { DocDateResolution } from '../gdelt/date-resolution.js';
 import type {
   ArticleSearchResult,
   BreakdownSeries,
@@ -125,10 +126,11 @@ export type MirrorCoverage = {
 /** The DOC-shaped result, by request kind. */
 export type MirrorResult =
   | { kind: 'artlist'; result: ArticleSearchResult }
-  | { kind: 'timeline'; result: TimelineSeries[] }
+  | { kind: 'timeline'; reportedResolution: DocDateResolution; result: TimelineSeries[] }
   | { kind: 'tonechart'; result: ToneHistogramBin[] }
   | {
       kind: 'breakdown';
+      reportedResolution: DocDateResolution;
       result: BreakdownSeries[];
       /** Matching rows left out because their domain has no source country (`timelinesourcecountry` only). */
       excludedWithoutCountry?: number;
