@@ -32,7 +32,12 @@ import {
   renderNotice,
   renderQueryEcho,
 } from '../markdown-escape.js';
-import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
+import {
+  effectiveQuerySchema,
+  GROUPED_QUERY_NOTE,
+  queryInputSchema,
+  resolveTvEffectiveQuery,
+} from '../query-input.js';
 import { renderStaleResponse, staleResponseSchema } from '../stale-response.js';
 import {
   describeStationRangeMisses,
@@ -126,7 +131,7 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, GDELT rejected the query — no station was selected, or the query string is malformed — or the TV timespan is malformed.',
+      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, the query ends in unquoted OR while stations are supplied, GDELT rejected the query — no station was selected, or the query string is malformed — or the TV timespan is malformed.',
       recovery:
         'Read the recovery hint for the specific rule the query broke; when no station was selected, list valid IDs with gdelt_list_tv_stations.',
       thrownBy: 'service',
@@ -151,13 +156,10 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
   ],
 
   input: z.object({
-    query: z
-      .string()
-      .min(1)
-      .describe(
-        'Search query for TV transcript content. Same TV operators as gdelt_search_tv: ' +
-          'station:CNN, network:CBS, market:"National", show:"Anderson Cooper", context:"vaccine".',
-      ),
+    query: queryInputSchema(
+      'Search query for TV transcript content. Same TV operators as gdelt_search_tv: ' +
+        'station:CNN, network:CBS, market:"National", show:"Anderson Cooper", context:"vaccine".',
+    ),
     stations: z
       .array(z.string())
       .optional()
@@ -168,7 +170,7 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
       .string()
       .optional()
       .describe(
-        "Relative window counting back from now (a number and unit such as d, m, or y). Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
+        "Relative window counting back from now. For units such as d, m, or y, a positive whole number resolves locally, including a leading plus sign or a space before the unit. Fractional values and unknown units are passed to GDELT for interpretation. Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
       ),
     startDatetime: z
       .string()
@@ -254,7 +256,7 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
       });
     }
 
-    const { query, notice: groupedNotice } = resolveEffectiveQuery(input.query);
+    const { query, notice: groupedNotice } = resolveTvEffectiveQuery(input.query, stationIds);
     const maxRecords = clampToCap(ctx, 'maxRecords', input.maxRecords, MAX_RECORDS_CEILING);
     ctx.log.info('gdelt_get_tv_clips', { query: input.query, maxRecords });
     const svc = getGdeltTvService();
@@ -288,7 +290,7 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
     // continuation windows stay disjoint. A timespan is resolved by GDELT on its own clock,
     // which this server cannot observe, so a timespan call drops nothing. The cap is still
     // judged on the upstream count: GDELT filled maxRecords whatever it filled it with.
-    const window = resolveEffectiveWindow(input);
+    const window = resolveEffectiveWindow(input, 'tv');
     const pinned = requested ? window : undefined;
     const fetched = pinned
       ? upstream.filter((c) => {
@@ -318,7 +320,7 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
     const notices: string[] = groupedNotice ? [groupedNotice] : [];
     if (upstream.length === 0) {
       notices.push(
-        `No TV clips matched ${quoteText(query)}.${describeResolvedTimespan(input)}${rangeMisses} ${noClipGuidance(input)}`,
+        `No TV clips matched ${quoteText(query)}.${describeResolvedTimespan(input, 'tv')}${rangeMisses} ${noClipGuidance(input)}`,
       );
     } else if (capHit) {
       if (belowCeiling) {
@@ -346,7 +348,7 @@ export const gdeltGetTvClips = tool('gdelt_get_tv_clips', {
       );
       if (fetched.length === 0) {
         notices.push(
-          `No clip aired inside the window.${describeResolvedTimespan(input)}${rangeMisses} ${noClipGuidance(input)}`,
+          `No clip aired inside the window.${describeResolvedTimespan(input, 'tv')}${rangeMisses} ${noClipGuidance(input)}`,
         );
       }
     }

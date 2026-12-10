@@ -13,6 +13,7 @@ import {
   describeTvTimespanFault,
   GDELT_DATETIME_PATTERN,
   resolveEffectiveWindow,
+  TV_ANALYTICS_END_NOTE,
   tvAnalyticsWindow,
 } from '../date-range.js';
 import {
@@ -23,7 +24,12 @@ import {
 } from '../limit-clamp.js';
 import { escapeMarkdown, quoteText, renderNotice, renderQueryEcho } from '../markdown-escape.js';
 import { peakOf } from '../peak-of.js';
-import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
+import {
+  effectiveQuerySchema,
+  GROUPED_QUERY_NOTE,
+  queryInputSchema,
+  resolveTvEffectiveQuery,
+} from '../query-input.js';
 import { renderStaleResponse, staleResponseSchema } from '../stale-response.js';
 import {
   describeStationRangeMisses,
@@ -71,7 +77,7 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, GDELT rejected the query — no station was selected, or the query string is malformed — or the TV timespan is malformed.',
+      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, the query ends in unquoted OR while stations are supplied, GDELT rejected the query — no station was selected, or the query string is malformed — or the TV timespan is malformed.',
       recovery:
         'Read the recovery hint for the specific rule the query broke; when no station was selected, list valid IDs with gdelt_list_tv_stations.',
       thrownBy: 'service',
@@ -96,14 +102,11 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
   ],
 
   input: z.object({
-    query: z
-      .string()
-      .min(1)
-      .describe(
-        'Search query for TV transcript content. Supports TV operators: ' +
-          'station:CNN, network:CBS, market:"National", show:"Anderson Cooper", context:"vaccine". ' +
-          'Boolean OR in parentheses ((flu OR pandemic)) and phrases also work.',
-      ),
+    query: queryInputSchema(
+      'Search query for TV transcript content. Supports TV operators: ' +
+        'station:CNN, network:CBS, market:"National", show:"Anderson Cooper", context:"vaccine". ' +
+        'Boolean OR in parentheses ((flu OR pandemic)) and phrases also work.',
+    ),
     stations: z
       .array(z.string())
       .optional()
@@ -114,7 +117,7 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
       .string()
       .optional()
       .describe(
-        "Relative window counting back from now (a number and unit such as d, m, or y). Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
+        "Relative window counting back from now. For units such as d, m, or y, a positive whole number resolves locally, including a leading plus sign or a space before the unit. Fractional values and unknown units are passed to GDELT for interpretation. Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
       ),
     startDatetime: z
       .string()
@@ -128,7 +131,7 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
       .regex(GDELT_DATETIME_PATTERN, 'endDatetime must be exactly 14 digits (YYYYMMDDHHMMSS).')
       .optional()
       .describe(
-        'End datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20200131235959). Must pair with startDatetime; supplying only one of the two is rejected. GDELT extends it through the end of its UTC period at the response resolution — an end exactly on the clock hour counts as the second before it, so it adds no period starting there; notice then names the window the values cover.',
+        `End datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20200131235959). Must pair with startDatetime; supplying only one of the two is rejected. GDELT extends it through the end of its UTC period at the response resolution. ${TV_ANALYTICS_END_NOTE} The notice names the window when values cover a wider period.`,
       ),
     smoothing: z
       .number()
@@ -294,7 +297,7 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
       });
     }
 
-    const { query, notice: groupedNotice } = resolveEffectiveQuery(input.query);
+    const { query, notice: groupedNotice } = resolveTvEffectiveQuery(input.query, stationIds);
     ctx.log.info('gdelt_search_tv', { query: input.query, stations: stationIds });
     const svc = getGdeltTvService();
 
@@ -364,7 +367,7 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
     }
     if (isEmpty) {
       // A catalog this call already failed to load is not requested again.
-      const window = resolveEffectiveWindow(input);
+      const window = resolveEffectiveWindow(input, 'tv');
       const ranges =
         window && stationIds.length > 0 && !result.stationCatalogUnavailable
           ? await svc.stationRanges(ctx, startedAt)
@@ -372,7 +375,7 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
       const rangeMisses =
         window && ranges ? describeStationRangeMisses(stationIds, ranges, window) : '';
       notices.push(
-        `No TV coverage for ${quoteText(query)}.${describeResolvedTimespan(input)}${rangeMisses} Archive coverage varies by station — verify monitoring dates with gdelt_list_tv_stations and choose a matching window, or broaden the query.`,
+        `No TV coverage for ${quoteText(query)}.${describeResolvedTimespan(input, 'tv')}${rangeMisses} Archive coverage varies by station — verify monitoring dates with gdelt_list_tv_stations and choose a matching window, or broaden the query.`,
       );
     } else {
       // The resolution GDELT answered in: the one it reported, else dateres, else the one
@@ -425,9 +428,8 @@ export const gdeltSearchTv = tool('gdelt_search_tv', {
     // Each station's point count and peak cover the whole series, the same on every page; its
     // sum and page peak cover only its points on this page, and the labels say which is which.
     for (const s of result.series) {
-      lines.push(
-        `\n### ${escapeMarkdown(result.combined ? s.stationName : stationLabel(s), 'heading-end')}`,
-      );
+      const label = result.combined && s.station === undefined ? s.stationName : stationLabel(s);
+      lines.push(`\n### ${escapeMarkdown(label, 'heading-end')}`);
       lines.push(
         `Points in the whole series: ${s.pointCount} | Whole-series peak: ${s.peak.value} at ${escapeMarkdown(s.peak.date)}`,
       );

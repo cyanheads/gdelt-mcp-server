@@ -1,5 +1,5 @@
 /**
- * @fileoverview The `query` input of the query tools: the non-blank schema the DOC and Context tools
+ * @fileoverview The `query` input of the query tools: the non-blank schema the query tools
  * declare, and the query each of the nine sends for the one it was given. A blank query goes
  * upstream as `query=+`, which GDELT answers with a rejection or a refusal only after the request
  * has waited its turn, so the schema refuses it before any request, and the advertised JSON Schema
@@ -10,7 +10,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import { groupBareOr } from '@/services/gdelt/query-grammar.js';
+import { endsWithBareOr, groupBareOr } from '@/services/gdelt/query-grammar.js';
 import { quoteText } from './markdown-escape.js';
 
 /** Matches any string holding a non-whitespace character; emitted as JSON Schema `pattern: "\\S"`. */
@@ -70,4 +70,24 @@ export function resolveEffectiveQuery(query: string): EffectiveQuery {
     default:
       return grouping satisfies never;
   }
+}
+
+/** Resolve the TV query before the service adds its station selectors. */
+export function resolveTvEffectiveQuery(
+  query: string,
+  stationIds: readonly string[],
+): EffectiveQuery {
+  const effective = resolveEffectiveQuery(query);
+  if (stationIds.length > 0 && endsWithBareOr(effective.query)) {
+    throw validationError(
+      'The query ends in an unquoted OR, which cannot precede the station filter outside parentheses.',
+      {
+        reason: 'invalid_query',
+        recovery: {
+          hint: 'Remove the trailing OR or quote the intended phrase, e.g. "life or death".',
+        },
+      },
+    );
+  }
+  return effective;
 }

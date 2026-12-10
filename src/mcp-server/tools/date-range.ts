@@ -96,14 +96,20 @@ export function refineDocTimespan(
   }
 }
 
-/** Reject obvious TV timespan garbage only when relative time will actually be used. */
+/** Reject TV timespans with unusable syntax or a known nonpositive duration, if active. */
 export function describeTvTimespanFault(args: {
   timespan?: string | undefined;
   startDatetime?: string | undefined;
   endDatetime?: string | undefined;
 }): string | undefined {
   if (args.startDatetime && args.endDatetime) return;
-  return describeTimespanShapeFault(args.timespan, 'refuse');
+  const shapeFault = describeTimespanShapeFault(args.timespan, 'refuse');
+  if (shapeFault || !args.timespan) return shapeFault;
+  const parsed = parseGdeltTimespan(args.timespan, 'tv');
+  if (parsed && parsed.amount <= 0) {
+    return 'Use a positive timespan such as "7d", or supply startDatetime and endDatetime together.';
+  }
+  return;
 }
 
 /** How far back DOC's article search reaches, in UTC calendar months — its default and its longest. */
@@ -158,16 +164,19 @@ export function toGdeltDatetime(date: Date): string {
  * is resolved against now, and a call that pinned neither gets `undefined` rather than
  * a guessed window — GDELT's own default is not something this server can observe.
  */
-export function resolveEffectiveWindow(args: {
-  timespan?: string | undefined;
-  startDatetime?: string | undefined;
-  endDatetime?: string | undefined;
-}): GdeltWindow | undefined {
+export function resolveEffectiveWindow(
+  args: {
+    timespan?: string | undefined;
+    startDatetime?: string | undefined;
+    endDatetime?: string | undefined;
+  },
+  api: 'doc' | 'tv' = 'doc',
+): GdeltWindow | undefined {
   if (args.startDatetime && args.endDatetime) {
     return { startDatetime: args.startDatetime, endDatetime: args.endDatetime };
   }
   if (args.timespan) {
-    const range = resolveTimespan(args.timespan);
+    const range = resolveTimespan(args.timespan, api);
     if (range) {
       return {
         startDatetime: toGdeltDatetime(range.start),
@@ -185,13 +194,16 @@ export function resolveEffectiveWindow(args: {
  * the caller sent it, whitespace around the unit included, with `quoteText`: the notice's
  * `content[]` render escapes it.
  */
-export function describeResolvedTimespan(args: {
-  timespan?: string | undefined;
-  startDatetime?: string | undefined;
-  endDatetime?: string | undefined;
-}): string {
+export function describeResolvedTimespan(
+  args: {
+    timespan?: string | undefined;
+    startDatetime?: string | undefined;
+    endDatetime?: string | undefined;
+  },
+  api: 'doc' | 'tv' = 'doc',
+): string {
   if (!args.timespan || args.startDatetime || args.endDatetime) return '';
-  const range = resolveTimespan(args.timespan);
+  const range = resolveTimespan(args.timespan, api);
   return range
     ? ` Timespan ${quoteText(args.timespan)} resolved to ${formatDateShort(range.start)} – ${formatDateShort(range.end)}.`
     : '';
@@ -393,7 +405,7 @@ const TV_KEPT_START_MIN_MS = 2 * HOUR_MS;
  */
 export function tvRequestWindow(window: GdeltWindow): GdeltWindow {
   const start = parseGdeltDatetime(window.startDatetime).getTime();
-  const end = lastTvSecond(window);
+  const end = lastTvSecond(parseGdeltDatetime(window.endDatetime).getTime());
   if (end - start >= TV_KEPT_START_MIN_MS) {
     return { startDatetime: window.startDatetime, endDatetime: toGdeltDatetime(new Date(end)) };
   }
@@ -405,8 +417,7 @@ export function tvRequestWindow(window: GdeltWindow): GdeltWindow {
 }
 
 /** The last second of a window GDELT TV is asked for: its end, or a second before an on-the-hour end. */
-function lastTvSecond(window: GdeltWindow): number {
-  const end = parseGdeltDatetime(window.endDatetime).getTime();
+function lastTvSecond(end: number): number {
   return end % HOUR_MS === 0 ? end - GDELT_RESOLUTION_MS : end;
 }
 
@@ -415,6 +426,10 @@ function lastTvSecond(window: GdeltWindow): number {
  * (`20240927233000–20240927235959`) and 20 minutes are refused ("Timespan is too short.").
  */
 const TV_MIN_SPAN_MS = 30 * 60 * 1000;
+
+/** Shared guidance for the explicit end of a TV analytics window. */
+export const TV_ANALYTICS_END_NOTE =
+  'Windows under 30 minutes widen to the clock hours they touch. An end exactly on the hour excludes the period starting there, except when the window is exactly 30 minutes.';
 
 /**
  * The window to send GDELT TV's timelines, rankings, and word clouds for a caller's window: as
@@ -427,13 +442,17 @@ const TV_MIN_SPAN_MS = 30 * 60 * 1000;
  *
  * GDELT picks the period from the span it is sent, and the second taken off moves a span to the
  * finer period at exactly two lengths: 3 × 365 days (months to days) and 7 days and a second (days
- * to hours). A window the trim would leave under {@link TV_MIN_SPAN_MS} goes as given: GDELT
- * refuses the shorter one, so a 30-minute window ending on the hour keeps counting the hour after
- * its end, which the covered-window notice names.
+ * to hours). Widen requests below {@link TV_MIN_SPAN_MS} to the clock hours they touch. A request
+ * that already spans 30 minutes goes as given if the trim would put it below the minimum.
  */
 export function tvAnalyticsWindow(window: GdeltWindow): GdeltWindow {
-  const end = lastTvSecond(window);
-  return end - parseGdeltDatetime(window.startDatetime).getTime() < TV_MIN_SPAN_MS
+  const start = parseGdeltDatetime(window.startDatetime).getTime();
+  const requestedEnd = parseGdeltDatetime(window.endDatetime).getTime();
+  if (requestedEnd - start < TV_MIN_SPAN_MS) {
+    return tvRequestWindow(window);
+  }
+  const end = lastTvSecond(requestedEnd);
+  return end - start < TV_MIN_SPAN_MS
     ? window
     : { startDatetime: window.startDatetime, endDatetime: toGdeltDatetime(new Date(end)) };
 }

@@ -128,6 +128,12 @@ export type OrGrouping =
  */
 type Item = { token: ElementToken } | { members: ElementToken[] | undefined };
 
+/** True for an unquoted OR word at the end of the outer query, outside parentheses. */
+export function endsWithBareOr(query: string): boolean {
+  const last = topLevelItems(query).at(-1);
+  return last !== undefined && 'token' in last && isOrWord(last.token);
+}
+
 /**
  * Read the ORs of `query` that stand outside parentheses. A lowercase `or` that opens or closes
  * the query joins nothing and stays a word (French `prix or`); a capitalized one there is an

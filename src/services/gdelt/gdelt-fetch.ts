@@ -96,8 +96,11 @@ export function applyTimeRange(
  * an hour whatever the server's zone, and months and years step by the UTC calendar. Local-time
  * setters would stretch or shrink a window that crosses a daylight-saving change by an hour.
  */
-export function resolveTimespan(timespan: string): { start: Date; end: Date } | undefined {
-  const parsed = parseGdeltTimespan(timespan);
+export function resolveTimespan(
+  timespan: string,
+  api: 'doc' | 'tv' = 'doc',
+): { start: Date; end: Date } | undefined {
+  const parsed = parseGdeltTimespan(timespan, api);
   if (!parsed) return;
   const { amount: n, unit } = parsed;
   const end = new Date();
@@ -143,8 +146,9 @@ const TIMESPAN_UNITS = new Map<string, 'min' | 'h' | 'd' | 'w' | 'm' | 'y'>([
 ]);
 
 /** Parse supported relative units without rejecting upstream-evolved syntax. */
-export function parseGdeltTimespan(timespan: string) {
-  const match = /^(\d+)([a-z]+)$/i.exec(timespan.trim());
+export function parseGdeltTimespan(timespan: string, api: 'doc' | 'tv' = 'doc') {
+  const pattern = api === 'tv' ? /^([+-]?\d+)\s*([a-z]+)$/i : /^(\d+)([a-z]+)$/i;
+  const match = pattern.exec(timespan.trim());
   if (!match) return;
   const unit = TIMESPAN_UNITS.get((match[2] as string).toLowerCase());
   if (unit) return { amount: Number(match[1]), unit };

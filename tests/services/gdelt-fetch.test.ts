@@ -112,6 +112,22 @@ describe('resolveTimespan', () => {
     expect(resolveTimespan(timespan)).toEqual({ start: new Date(start), end: new Date(NOW) });
   });
 
+  it.each([
+    ['+24 H', '+24 HOURS', '2026-10-31T12:00:00.000Z'],
+    ['+7 D', '+7 DAYS', '2026-10-25T12:00:00.000Z'],
+    ['+2 W', '+2 WEEKS', '2026-10-18T12:00:00.000Z'],
+    ['+1 M', '+1 MONTHS', '2026-10-01T12:00:00.000Z'],
+    ['+1 Y', '+1 YEARS', '2025-11-01T12:00:00.000Z'],
+  ])('resolves TV spellings %s and %s with their published units', (short, long, start) => {
+    for (const timespan of [short, long]) {
+      expect(resolveTimespan(timespan, 'tv')).toEqual({
+        start: new Date(start),
+        end: new Date(NOW),
+      });
+      expect(resolveTimespan(timespan)).toBeUndefined();
+    }
+  });
+
   it('returns undefined for unrecognised format', () => {
     expect(resolveTimespan('invalid')).toBeUndefined();
     expect(resolveTimespan('1futureunit')).toBeUndefined();

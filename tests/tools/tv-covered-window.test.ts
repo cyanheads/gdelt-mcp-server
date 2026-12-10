@@ -32,6 +32,27 @@ describe('describeTvCoveredWindow', () => {
     ],
     ['both edges on the hour', 'hour', '20191218200000', '20191218225959', undefined],
     [
+      'a sub-30-minute request inside a clock hour',
+      'hour',
+      '20240927041500',
+      '20240927043000',
+      '2024-09-27T04:00:00Z – 2024-09-27T04:59:59Z',
+    ],
+    [
+      'a sub-30-minute request crossing a clock hour',
+      'hour',
+      '20240927045500',
+      '20240927050500',
+      '2024-09-27T04:00:00Z – 2024-09-27T05:59:59Z',
+    ],
+    [
+      'a sub-30-minute request ending on the clock hour',
+      'hour',
+      '20240927045500',
+      '20240927050000',
+      '2024-09-27T04:00:00Z – 2024-09-27T04:59:59Z',
+    ],
+    [
       'an end exactly on the hour, which adds no hour past it',
       'hour',
       '20191218200000',

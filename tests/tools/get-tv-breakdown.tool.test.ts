@@ -519,7 +519,10 @@ describe('gdeltGetTvBreakdown covered window', () => {
       );
     }
     expect(shape.endDatetime.description).toMatch(
-      /An end exactly on the clock hour counts as the second before it/,
+      /Windows under 30 minutes widen to the clock hours they touch/,
+    );
+    expect(shape.endDatetime.description).toMatch(
+      /An end exactly on the hour excludes the period starting there, except when the window is exactly 30 minutes/,
     );
     expect(gdeltGetTvBreakdown.enrichment?.notice?.description).toMatch(
       /the resolution and the UTC window the values cover/,

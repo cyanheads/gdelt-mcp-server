@@ -11,6 +11,7 @@ import {
   describeTvTimespanFault,
   GDELT_DATETIME_PATTERN,
   resolveEffectiveWindow,
+  TV_ANALYTICS_END_NOTE,
   tvAnalyticsWindow,
 } from '../date-range.js';
 import {
@@ -20,7 +21,12 @@ import {
   renderLimitClamp,
 } from '../limit-clamp.js';
 import { escapeMarkdown, quoteText, renderNotice, renderQueryEcho } from '../markdown-escape.js';
-import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
+import {
+  effectiveQuerySchema,
+  GROUPED_QUERY_NOTE,
+  queryInputSchema,
+  resolveTvEffectiveQuery,
+} from '../query-input.js';
 import { renderStaleResponse, staleResponseSchema } from '../stale-response.js';
 import { describeStationRangeMisses, parseStationIds } from '../station-ids.js';
 import { describeTvCoveredWindow } from '../tv-covered-window.js';
@@ -52,7 +58,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, GDELT rejected the query, or the TV timespan is malformed.',
+      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, the query ends in unquoted OR while stations are supplied, GDELT rejected the query, or the TV timespan is malformed.',
       recovery:
         'Read the recovery hint for the rejected rule; use gdelt_list_tv_stations for station IDs, networks, and markets.',
       thrownBy: 'service',
@@ -76,12 +82,9 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
     },
   ],
   input: z.object({
-    query: z
-      .string()
-      .min(1)
-      .describe(
-        'TV transcript query. Supports phrases, Boolean OR in parentheses, station:CNN, network:CBS, market:"National", show:"Bloomberg Best", and context:"vaccine".',
-      ),
+    query: queryInputSchema(
+      'TV transcript query. Supports phrases, Boolean OR in parentheses, station:CNN, network:CBS, market:"National", show:"Bloomberg Best", and context:"vaccine".',
+    ),
     stations: z
       .array(z.string())
       .optional()
@@ -103,7 +106,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
       .string()
       .optional()
       .describe(
-        "Relative window counting back from now (a number and unit such as d, m, or y). Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
+        "Relative window counting back from now. For units such as d, m, or y, a positive whole number resolves locally, including a leading plus sign or a space before the unit. Fractional values and unknown units are passed to GDELT for interpretation. Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
       ),
     startDatetime: z
       .string()
@@ -117,7 +120,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
       .regex(GDELT_DATETIME_PATTERN, 'endDatetime must be exactly 14 digits (YYYYMMDDHHMMSS).')
       .optional()
       .describe(
-        `UTC end in YYYYMMDDHHMMSS format. Must pair with an earlier startDatetime. An end exactly on the clock hour counts as the second before it, so it adds no period starting there. ${WINDOW_RULE}`,
+        `UTC end in YYYYMMDDHHMMSS format. Must pair with an earlier startDatetime. ${TV_ANALYTICS_END_NOTE} ${WINDOW_RULE}`,
       ),
     limit: countInputSchema(
       10_000,
@@ -195,7 +198,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
       throw ctx.fail('invalid_query', 'Invalid TV timespan.', {
         recovery: { hint: timespanFault },
       });
-    const { query, notice: groupedNotice } = resolveEffectiveQuery(input.query);
+    const { query, notice: groupedNotice } = resolveTvEffectiveQuery(input.query, stationIds);
     ctx.log.info('gdelt_get_tv_breakdown', { query: input.query, breakdownBy: input.breakdownBy });
     const svc = getGdeltTvService();
     const sent =
@@ -233,7 +236,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
     const notices: string[] = groupedNotice ? [groupedNotice] : [];
     if (totalRows === 0) {
       // A catalog this call already failed to load is not requested again.
-      const window = resolveEffectiveWindow(input);
+      const window = resolveEffectiveWindow(input, 'tv');
       const ranges =
         window && stationIds.length > 0 && !result.stationCatalogUnavailable
           ? await svc.stationRanges(ctx, startedAt)
@@ -241,7 +244,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
       const rangeMisses =
         window && ranges ? describeStationRangeMisses(stationIds, ranges, window) : '';
       notices.push(
-        `No TV rankings for ${quoteText(query)}.${describeResolvedTimespan(input)}${rangeMisses} Check station monitoring ranges with gdelt_list_tv_stations or broaden the query.`,
+        `No TV rankings for ${quoteText(query)}.${describeResolvedTimespan(input, 'tv')}${rangeMisses} Check station monitoring ranges with gdelt_list_tv_stations or broaden the query.`,
       );
     } else {
       const covered = describeTvCoveredWindow('Ranking values', input, result.dateResolution);

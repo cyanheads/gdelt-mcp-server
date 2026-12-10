@@ -13,6 +13,7 @@ import {
   describeTvTimespanFault,
   GDELT_DATETIME_PATTERN,
   resolveEffectiveWindow,
+  TV_ANALYTICS_END_NOTE,
   tvAnalyticsWindow,
 } from '../date-range.js';
 import {
@@ -22,7 +23,12 @@ import {
   renderLimitClamp,
 } from '../limit-clamp.js';
 import { escapeMarkdown, quoteText, renderNotice, renderQueryEcho } from '../markdown-escape.js';
-import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
+import {
+  effectiveQuerySchema,
+  GROUPED_QUERY_NOTE,
+  queryInputSchema,
+  resolveTvEffectiveQuery,
+} from '../query-input.js';
 import { renderStaleResponse, staleResponseSchema } from '../stale-response.js';
 import { describeStationRangeMisses, parseStationIds } from '../station-ids.js';
 import { describeTvCoveredWindow } from '../tv-covered-window.js';
@@ -74,7 +80,7 @@ export const gdeltGetTvContext = tool('gdelt_get_tv_context', {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, GDELT rejected the query — no station was selected, or the query string is malformed — or the TV timespan is malformed.',
+      when: 'A stations entry is not a station ID, the query has OR outside parentheses with no single reading, the query ends in unquoted OR while stations are supplied, GDELT rejected the query — no station was selected, or the query string is malformed — or the TV timespan is malformed.',
       recovery:
         'Read the recovery hint for the specific rule the query broke; when no station was selected, list valid IDs with gdelt_list_tv_stations.',
       thrownBy: 'service',
@@ -99,13 +105,10 @@ export const gdeltGetTvContext = tool('gdelt_get_tv_context', {
   ],
 
   input: z.object({
-    query: z
-      .string()
-      .min(1)
-      .describe(
-        'Search query for TV transcript content. Same TV operators as gdelt_search_tv: ' +
-          'station:CNN, network:CBS, market:"National", show:"Anderson Cooper", context:"vaccine".',
-      ),
+    query: queryInputSchema(
+      'Search query for TV transcript content. Same TV operators as gdelt_search_tv: ' +
+        'station:CNN, network:CBS, market:"National", show:"Anderson Cooper", context:"vaccine".',
+    ),
     stations: z
       .array(z.string())
       .optional()
@@ -129,7 +132,7 @@ export const gdeltGetTvContext = tool('gdelt_get_tv_context', {
       .string()
       .optional()
       .describe(
-        "Relative window counting back from now (a number and unit such as d, m, or y). Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
+        "Relative window counting back from now. For units such as d, m, or y, a positive whole number resolves locally, including a leading plus sign or a space before the unit. Fractional values and unknown units are passed to GDELT for interpretation. Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
       ),
     startDatetime: z
       .string()
@@ -143,7 +146,7 @@ export const gdeltGetTvContext = tool('gdelt_get_tv_context', {
       .regex(GDELT_DATETIME_PATTERN, 'endDatetime must be exactly 14 digits (YYYYMMDDHHMMSS).')
       .optional()
       .describe(
-        `End datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20200131235959). Must pair with startDatetime; supplying only one of the two is rejected. An end exactly on the clock hour counts as the second before it, so it adds no period starting there. ${WINDOW_RULE}`,
+        `End datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20200131235959). Must pair with startDatetime; supplying only one of the two is rejected. ${TV_ANALYTICS_END_NOTE} ${WINDOW_RULE}`,
       ),
   }),
 
@@ -213,7 +216,7 @@ export const gdeltGetTvContext = tool('gdelt_get_tv_context', {
       });
     }
 
-    const { query, notice: groupedNotice } = resolveEffectiveQuery(input.query);
+    const { query, notice: groupedNotice } = resolveTvEffectiveQuery(input.query, stationIds);
     ctx.log.info('gdelt_get_tv_context', { query: input.query });
     const svc = getGdeltTvService();
 
@@ -255,13 +258,13 @@ export const gdeltGetTvContext = tool('gdelt_get_tv_context', {
     // ctx.enrich.notice is last-wins, so a second call would silently drop the first.
     const notices: string[] = groupedNotice ? [groupedNotice] : [];
     if (result.words.length === 0) {
-      const window = resolveEffectiveWindow(input);
+      const window = resolveEffectiveWindow(input, 'tv');
       const ranges =
         window && stationIds.length > 0 ? await svc.stationRanges(ctx, startedAt) : undefined;
       const rangeMisses =
         window && ranges ? describeStationRangeMisses(stationIds, ranges, window) : '';
       notices.push(
-        `No TV context data for ${quoteText(query)}.${describeResolvedTimespan(input)}${rangeMisses} Archive coverage varies by station — verify monitoring dates with gdelt_list_tv_stations and choose a matching window, or broaden the query.`,
+        `No TV context data for ${quoteText(query)}.${describeResolvedTimespan(input, 'tv')}${rangeMisses} Archive coverage varies by station — verify monitoring dates with gdelt_list_tv_stations and choose a matching window, or broaden the query.`,
       );
     } else {
       notices.push(SAMPLING_NOTICE);

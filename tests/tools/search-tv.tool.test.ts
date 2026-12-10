@@ -29,6 +29,17 @@ const TV_RESULT = {
 };
 
 describe('gdeltSearchTv', () => {
+  it('keeps a present station ID in both response surfaces when combined is true', async () => {
+    vi.spyOn(tvServiceModule, 'getGdeltTvService').mockReturnValue({
+      searchTv: vi.fn().mockResolvedValue(TV_RESULT),
+    } as unknown as tvServiceModule.GdeltTvService);
+    const result = await runToolContract(gdeltSearchTv, { query: 'storm', combined: true });
+    expect(result.structuredContent).toMatchObject({
+      series: [{ station: 'CNN', stationName: 'CNN' }],
+    });
+    expect(contentText(result)).toContain('### CNN (CNN)');
+  });
+
   it('renders exact Combined point and peak values across count pages', async () => {
     const searchTv = vi.fn().mockResolvedValue({
       series: [
@@ -1288,7 +1299,10 @@ describe('gdeltSearchTv', () => {
       expect(shape.startDatetime.description).toMatch(/back to the start of its UTC period/);
       expect(shape.endDatetime.description).toMatch(/through the end of its UTC period/);
       expect(shape.endDatetime.description).toMatch(
-        /an end exactly on the clock hour counts as the second before it/,
+        /Windows under 30 minutes widen to the clock hours they touch/,
+      );
+      expect(shape.endDatetime.description).toMatch(
+        /An end exactly on the hour excludes the period starting there, except when the window is exactly 30 minutes/,
       );
       expect(gdeltSearchTv.enrichment?.notice?.description).toMatch(
         /the resolution and the UTC window the values cover/,

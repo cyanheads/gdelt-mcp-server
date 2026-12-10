@@ -204,7 +204,21 @@ describe('TV timespan input', () => {
       expect(access).not.toHaveBeenCalled();
     },
   );
-  it.each(['', '   ', '1w', '2weeks', '1y', '30min', '2futureunit', '1.5h', '1 h', '-1h'])(
+  it('rejects a negative whole-hour window before service access', async () => {
+    const access = vi.spyOn(tv, 'getGdeltTvService');
+    const result = await runToolContract(gdeltSearchTv, {
+      query: 'climate',
+      stations: ['CNN'],
+      timespan: '-1h',
+    });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { error: { data: { reason: 'invalid_query' } } },
+    });
+    expect(contentText(result)).toContain('positive timespan');
+    expect(access).not.toHaveBeenCalled();
+  });
+  it.each(['', '   ', '1w', '2weeks', '1y', '30min', '2futureunit', '1.5h', '1 h'])(
     'preserves %j for upstream interpretation',
     async (timespan) => {
       const searchTv = vi.fn().mockResolvedValue({ series: [], normalized: true });

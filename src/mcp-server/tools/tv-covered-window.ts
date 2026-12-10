@@ -5,7 +5,8 @@
  * the end through its period's last. A timeline point, a station or show ranking, and a word cloud
  * computed over that wider window carry no sign of it, so the TV tools name the window they cover.
  * The tools send an end exactly on the clock hour as the second before it, so it adds no period,
- * except where that would leave the window under GDELT TV's 30 minutes.
+ * except when trimming an exact 30-minute request would put it below the minimum. The tools
+ * widen a shorter request to the clock hours it touches.
  * @module mcp-server/tools/tv-covered-window
  */
 
@@ -98,7 +99,8 @@ function isoSecond(ms: number): string {
  * boundaries or the call set no explicit window. A timespan is resolved on GDELT's own clock,
  * which this server cannot observe, so it gets no sentence. The edges and the fallback resolution
  * are read off the window the TV analytics tools send ({@link tvAnalyticsWindow}), so an end
- * exactly on the clock hour adds no period; the sentence quotes the window as the caller wrote it.
+ * exactly on the clock hour usually adds no period. Compare the coverage against the original
+ * window so widening is disclosed even when it aligns the sent edges with the returned periods.
  */
 export function describeTvCoveredWindow(
   subject: string,
@@ -116,6 +118,10 @@ export function describeTvCoveredWindow(
   const end = parseGdeltDatetime(sent.endDatetime).getTime();
   const coveredStart = startOf(start);
   const coveredEnd = nextAfter(startOf(end)) - SECOND_MS;
-  if (coveredStart === start && coveredEnd === end) return;
+  if (
+    coveredStart >= parseGdeltDatetime(args.startDatetime).getTime() &&
+    coveredEnd <= parseGdeltDatetime(args.endDatetime).getTime()
+  )
+    return;
   return `${subject} cover whole ${TV_PERIOD_NAMES[resolution]}, ${isoSecond(coveredStart)} – ${isoSecond(coveredEnd)}, wider than the requested ${args.startDatetime}–${args.endDatetime}.`;
 }

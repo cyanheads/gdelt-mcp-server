@@ -247,7 +247,6 @@ const NUMBER_THEN_UNIT = [
   '15mins',
   '1hour',
   '1.5d',
-  '-1d',
   '+1d',
   '1 d',
 ] as const;
@@ -261,6 +260,10 @@ const TEXT_AFTER_UNIT = ['7d foo', '24h!', '1d x', '15min;', '1d\nx'] as const;
 describe('describeTvTimespanFault', () => {
   it.each(NUMBER_THEN_UNIT)('passes %j', (timespan) => {
     expect(describeTvTimespanFault({ timespan })).toBeUndefined();
+  });
+
+  it.each(['-1d', '-1 DAYS', '0h', '+0 WEEKS', '-0 y'])('refuses nonpositive %j', (timespan) => {
+    expect(describeTvTimespanFault({ timespan })).toContain('Use a positive timespan');
   });
 
   it.each([...NOT_A_TIMESPAN, ...TEXT_AFTER_UNIT, '60', '0'])(
@@ -299,7 +302,7 @@ function docTimespanIssues(input: Record<string, string>): string[] {
 }
 
 describe('refineDocTimespan', () => {
-  it.each([...NUMBER_THEN_UNIT, '60', '0060'])('passes active %j', (timespan) => {
+  it.each([...NUMBER_THEN_UNIT, '60', '0060', '-1d'])('passes active %j', (timespan) => {
     expect(docTimespanIssues({ timespan })).toEqual([]);
   });
 
@@ -813,13 +816,26 @@ describe('tvAnalyticsWindow', () => {
     ["a day's last second", '20191215000000', '20200115235959'],
     ['a minute past the hour', '20240927220000', '20240928000100'],
     ['the hour, 30 minutes from the start', '20240927233000', '20240928000000'],
-    ['the hour, 15 minutes from the start', '20240927234500', '20240928000000'],
   ])('sends an end on %s as given', (_label, start, end) => {
     expect(tvAnalyticsWindow({ startDatetime: start, endDatetime: end })).toEqual({
       startDatetime: start,
       endDatetime: end,
     });
   });
+
+  it.each([
+    ['20240927041500', '20240927043000', '20240927040000', '20240927045959'],
+    ['20240927045500', '20240927050500', '20240927040000', '20240927050500'],
+    ['20240927234500', '20240928000000', '20240927230000', '20240927235959'],
+  ])(
+    'widens %s–%s without adding an hour starting at the exclusive end',
+    (start, end, sentStart, sentEnd) => {
+      expect(tvAnalyticsWindow({ startDatetime: start, endDatetime: end })).toEqual({
+        startDatetime: sentStart,
+        endDatetime: sentEnd,
+      });
+    },
+  );
 
   /** GDELT picks the period from the span it is sent, and the trim takes off one second. */
   it.each([

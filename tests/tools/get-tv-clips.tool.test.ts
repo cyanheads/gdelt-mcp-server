@@ -291,6 +291,15 @@ describe('gdeltGetTvClips', () => {
       expect(enrichment.notice).toMatch(/whole UTC periods/);
     });
 
+    it('uses a signed, spaced relative TV window for ceiling continuations', async () => {
+      freezeClock();
+      const enrichment = await runAtCeiling({ timespan: '+2 days' }, '2026-11-09T00:00:00Z');
+      expect(enrichment.continuationWindows).toEqual([
+        { startDatetime: '20261108120000', endDatetime: '20261109115959' },
+        { startDatetime: '20261109120000', endDatetime: '20261110120000' },
+      ]);
+    });
+
     it('returns all same-hour clips at the ceiling and explains why narrower windows cannot reach more', async () => {
       const enrichment = await runAtCeiling(
         { startDatetime: '20200101010500', endDatetime: '20200101015000' },
