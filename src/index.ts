@@ -30,6 +30,7 @@ await createApp({
   resources: [],
   prompts: [],
   skills: 'skills',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   // Public catalog — serve full tool/resource/prompt inventory to unauthenticated callers.
   landing: { requireAuth: false },
   // Every tool is a one-shot read of a public API — nothing here asks the caller for input
