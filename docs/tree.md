@@ -1,6 +1,6 @@
 # gdelt-mcp-server - Directory Structure
 
-Generated on: 2026-11-25 01:41:01
+Generated on: 2026-12-10 14:07:41
 
 ```text
 gdelt-mcp-server/
@@ -310,6 +310,7 @@ gdelt-mcp-server/
 │       ├── tool-surface.test.ts
 │       ├── tv-analytics-regressions.test.ts
 │       ├── tv-covered-window.test.ts
+│       ├── tv-input-regressions.test.ts
 │       └── window-clamp.test.ts
 ├── .dockerignore
 ├── .env.example

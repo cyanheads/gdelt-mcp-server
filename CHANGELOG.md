@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.10.3](changelog/0.10.x/0.10.3.md) — 2026-12-10
+
+Fix sparse mirror timelines and TV query windows.
+
 ## [0.10.2](changelog/0.10.x/0.10.2.md) — 2026-11-24
 
 A query that is only terms, or only source filters, joined by OR outside parentheses runs as one group on all nine query tools; any other OR there is refused before any request. A capped article search under 60 minutes continues through the local mirror's 15-minute slots, and a capped mirror answer states its match count.
