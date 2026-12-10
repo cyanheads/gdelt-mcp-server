@@ -106,7 +106,7 @@ export const gdeltGetTvBreakdown = tool('gdelt_get_tv_breakdown', {
       .string()
       .optional()
       .describe(
-        "Relative window counting back from now. For units such as d, m, or y, a positive whole number resolves locally, including a leading plus sign or a space before the unit. Fractional values and unknown units are passed to GDELT for interpretation. Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
+        "Relative window counting back from now. Positive whole numbers with known units (such as d, m, or y) resolve locally. A leading plus sign and a space before the unit are optional. Fractional amounts and unknown units are sent to GDELT as supplied. Now is past the end of most stations' monitoring, so for archived periods set startDatetime/endDatetime inside a station's range from gdelt_list_tv_stations. Ignored when startDatetime/endDatetime are set.",
       ),
     startDatetime: z
       .string()
