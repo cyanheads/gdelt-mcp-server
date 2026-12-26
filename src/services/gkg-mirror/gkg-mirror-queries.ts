@@ -15,7 +15,6 @@ import type {
   ArticleSearchResult,
   BreakdownSeries,
   DocTimelineMode,
-  TimelineDataPoint,
   ToneHistogramBin,
 } from '../gdelt/gdelt-doc-service.js';
 import type { Article } from '../gdelt/types.js';
@@ -102,16 +101,20 @@ function bucketer({ widthMs, resolution }: ReturnType<typeof bucketStep>) {
       }
       return bucket;
     },
-    /** Every bucket holding a slot instant between `start` and `end`, both included. */
-    grid(start: string, end: string): string[] {
+    /** Leave holes in the grid so smoothing measures elapsed time without inventing zeros. */
+    grid({ start, end, slots, coverage }: Answered): (string | undefined)[] {
       const { first, last } = slotSpan(start, end);
-      const buckets: string[] = [];
+      const observed = coverage.missingSlots
+        ? new Set(slots.map((slot) => this.of(slot)))
+        : undefined;
+      const buckets: (string | undefined)[] = [];
       for (
         let ms = Math.floor(first / widthMs) * widthMs;
         ms <= Math.floor(last / widthMs) * widthMs;
         ms += widthMs
       ) {
-        buckets.push(gkgSlotFromMs(ms));
+        const bucket = gkgSlotFromMs(ms);
+        buckets.push(!observed || observed.has(bucket) ? bucket : undefined);
       }
       return buckets;
     },
@@ -134,8 +137,11 @@ function aggregate<T>(db: SqliteHandle, sql: string, params: SqlValue[] = []): T
 
 // ─── Coverage ─────────────────────────────────────────────────────────────────
 
-function bothFeedBounds(db: SqliteHandle): { oldest: string | null; newest: string | null } {
-  return aggregate(db, `SELECT min(slot) AS oldest, max(slot) AS newest FROM (${BOTH_FEED_SLOTS})`);
+function bothFeedSlots(db: SqliteHandle): string[] {
+  return db
+    .prepare<{ slot: string }>(`${BOTH_FEED_SLOTS} ORDER BY slot`)
+    .all()
+    .map((row) => row.slot);
 }
 
 /** 15-minute slot instants between two 14-digit boundaries, both included. */
@@ -144,7 +150,7 @@ function slotInstants(start: string, end: string): number {
   return last >= first ? (last - first) / GKG_SLOT_MS + 1 : 0;
 }
 
-type Answered = { start: string; end: string; coverage: MirrorCoverage };
+type Answered = { start: string; end: string; slots: string[]; coverage: MirrorCoverage };
 
 /**
  * Clip the requested window to the slots ingested in both feeds. Both boundaries stay inclusive,
@@ -154,22 +160,20 @@ function resolveCoverage(
   db: SqliteHandle,
   window: MirrorWindow,
 ): Answered | Extract<MirrorResponse, { outcome: 'outside_coverage' }> {
-  const { oldest, newest } = bothFeedBounds(db);
-  const inWindow = aggregate<{ n: number }>(
-    db,
-    `SELECT count(*) AS n FROM (SELECT slot FROM gkg_slots WHERE slot BETWEEN ? AND ? AND status = 'ingested' GROUP BY slot HAVING count(*) = 2)`,
-    [window.startDatetime, window.endDatetime],
-  ).n;
+  const all = bothFeedSlots(db);
+  const oldest = all[0];
+  const newest = all.at(-1);
+  const slots = all.filter((slot) => window.startDatetime <= slot && slot <= window.endDatetime);
 
-  if (oldest === null || newest === null || inWindow === 0) {
+  if (!oldest || !newest || slots.length === 0) {
     return {
       outcome: 'outside_coverage',
       detail:
-        oldest === null || newest === null
+        !oldest || !newest
           ? 'The GKG mirror holds no slot ingested in both feeds.'
           : `The requested window shares no slot with the GKG mirror, which covers ${toIso(oldest)} to ${toIso(newest)}.`,
-      ...(oldest !== null && { oldestSlot: oldest }),
-      ...(newest !== null && { newestSlot: newest }),
+      ...(oldest && { oldestSlot: oldest }),
+      ...(newest && { newestSlot: newest }),
     };
   }
 
@@ -178,12 +182,13 @@ function resolveCoverage(
   return {
     start,
     end,
+    slots,
     coverage: {
       requestedStart: toIso(window.startDatetime),
       requestedEnd: toIso(window.endDatetime),
       answeredStart: toIso(start),
       answeredEnd: toIso(end),
-      missingSlots: slotInstants(start, end) - inWindow,
+      missingSlots: slotInstants(start, end) - slots.length,
     },
   };
 }
@@ -260,9 +265,9 @@ function ftsSubquery(match: string, rowids: RowidRange): Sql {
 }
 
 /**
- * The plan as SQL conditions over `a` (`gkg_articles`), ANDed. Clauses made only of keyword and
- * theme predicates merge into one FTS5 query (positives ANDed, negations under `NOT`); any other
- * clause becomes column conditions, with an FTS subquery for its keyword or theme members.
+ * The plan as SQL conditions over `a` (`gkg_articles`), ANDed. Keyword-only clauses merge into one
+ * FTS5 query. Theme IDs need an exact check before combining them with other predicates: FTS5
+ * reads TAX_DISEASE_COVID-19 as two tokens, just like two adjacent IDs separated by a space.
  *
  * FTS membership is written `+a.rowid IN (…)`. The unary `+` keeps SQLite from driving the scan
  * by the FTS rowids, which looks up the table row of every match — most of a 2 GB table on a
@@ -276,15 +281,24 @@ function planSql(plan: MirrorQueryPlan, rowids: RowidRange): Sql[] {
   const excluded: string[] = [];
 
   for (const clause of plan.clauses) {
-    const fts = clause.anyOf.filter(isFtsPredicate);
-    if (fts.length === clause.anyOf.length) {
-      (clause.negated ? excluded : positive).push(`(${fts.map(ftsMatchText).join(' OR ')})`);
+    const keywords = clause.anyOf.filter((p) => p.kind === 'keyword');
+    if (keywords.length === clause.anyOf.length) {
+      (clause.negated ? excluded : positive).push(`(${keywords.map(ftsMatchText).join(' OR ')})`);
       continue;
     }
     const parts: Sql[] = [];
-    if (fts.length > 0) {
-      const sub = ftsSubquery(fts.map(ftsMatchText).join(' OR '), rowids);
+    if (keywords.length > 0) {
+      const sub = ftsSubquery(keywords.map(ftsMatchText).join(' OR '), rowids);
       parts.push({ sql: `+a.rowid IN (${sub.sql})`, params: sub.params });
+    }
+    const themes = clause.anyOf.filter((p) => p.kind === 'theme');
+    if (themes.length > 0) {
+      const sub = ftsSubquery(themes.map(ftsMatchText).join(' OR '), rowids);
+      const exact = themes.map(() => "instr(' ' || a.themes || ' ', ?) > 0").join(' OR ');
+      parts.push({
+        sql: `(+a.rowid IN (${sub.sql}) AND (${exact}))`,
+        params: [...sub.params, ...themes.map(({ theme }) => ` ${theme} `)],
+      });
     }
     for (const predicate of clause.anyOf) {
       if (!isFtsPredicate(predicate)) parts.push(columnPredicateSql(predicate));
@@ -310,12 +324,16 @@ function planSql(plan: MirrorQueryPlan, rowids: RowidRange): Sql[] {
   return fragments;
 }
 
+/** A feed may have written rows before its counterpart failed. Both sides of a share must skip them. */
+function windowSql({ start, end, coverage }: Answered): Sql {
+  // Unary + keeps SQLite on the requested date range instead of visiting every slot in the store.
+  const complete = coverage.missingSlots ? ` AND +a.date IN (${BOTH_FEED_SLOTS})` : '';
+  return { sql: `a.date BETWEEN ? AND ?${complete}`, params: [start, end] };
+}
+
 /** Rows of the answered window that match the plan. */
-function matchSql(plan: MirrorQueryPlan, start: string, end: string, rowids: RowidRange): Sql {
-  const fragments = [
-    { sql: 'a.date BETWEEN ? AND ?', params: [start, end] },
-    ...planSql(plan, rowids),
-  ];
+function matchSql(plan: MirrorQueryPlan, window: Sql, rowids: RowidRange): Sql {
+  const fragments = [window, ...planSql(plan, rowids)];
   return {
     sql: fragments.map((f) => f.sql).join(' AND '),
     params: fragments.flatMap((f) => f.params),
@@ -363,15 +381,6 @@ function countsBySlot(db: SqliteHandle, where: Sql): SlotCount[] {
     .all(...where.params);
 }
 
-/** Every mirrored row per slot, both feeds — DOC's `norm`. */
-function normBySlot(db: SqliteHandle, start: string, end: string): SlotCount[] {
-  return db
-    .prepare<SlotCount>(
-      `SELECT date AS slot, count(*) AS n FROM ${GKG_ARTICLES_TABLE} WHERE date BETWEEN ? AND ? GROUP BY date`,
-    )
-    .all(start, end);
-}
-
 function sumByBucket(
   rows: readonly SlotCount[],
   bucketOf: (slot: string) => string,
@@ -415,6 +424,11 @@ function referencesByGroup<K extends string | number>(
   return groups;
 }
 
+/** Preserve each unknown step for smoothing without treating it as a bucket with zero matches. */
+function mapObserved<T>(grid: (string | undefined)[], point: (bucket: string) => T) {
+  return grid.map((bucket) => (bucket === undefined ? undefined : point(bucket)));
+}
+
 /** Trailing mean over grid steps. Missing observations carry no weight and produce no output. */
 function smooth<T extends { value: number }>(points: (T | undefined)[], width = 1): T[] {
   if (width < 2) return points.filter((point) => point !== undefined);
@@ -455,6 +469,7 @@ type Context = {
   plan: MirrorQueryPlan;
   answered: Answered;
   rowids: RowidRange;
+  window: Sql;
   where: Sql;
   buckets: ReturnType<typeof bucketer>;
 };
@@ -483,7 +498,7 @@ function toneTimeline(ctx: Context, smoothing: number | undefined): ModeAnswer {
     acc.total += row.total ?? 0;
     byBucket.set(bucket, acc);
   }
-  const points = ctx.buckets.grid(ctx.answered.start, ctx.answered.end).map((bucket) => {
+  const points = mapObserved(ctx.buckets.grid(ctx.answered), (bucket) => {
     const acc = byBucket.get(bucket);
     return acc && { date: toIso(bucket), value: acc.total / acc.toned };
   });
@@ -506,10 +521,7 @@ function volumeTimeline(
 ): ModeAnswer {
   const matchRows = countsBySlot(ctx.db, ctx.where);
   const matches = sumByBucket(matchRows, ctx.buckets.of);
-  const norms = sumByBucket(
-    normBySlot(ctx.db, ctx.answered.start, ctx.answered.end),
-    ctx.buckets.of,
-  );
+  const norms = sumByBucket(countsBySlot(ctx.db, ctx.window), ctx.buckets.of);
   const references =
     mode === 'timelinevolinfo'
       ? new Map(
@@ -524,19 +536,17 @@ function volumeTimeline(
         )
       : undefined;
 
-  const points: TimelineDataPoint[] = ctx.buckets
-    .grid(ctx.answered.start, ctx.answered.end)
-    .map((bucket) => {
-      const count = matches.get(bucket) ?? 0;
-      const norm = norms.get(bucket) ?? 0;
-      if (mode === 'timelinevolraw') return { date: toIso(bucket), value: count, norm };
-      const articles = references?.get(bucket);
-      return {
-        date: toIso(bucket),
-        value: norm > 0 ? (100 * count) / norm : 0,
-        ...(articles && { articles }),
-      };
-    });
+  const points = mapObserved(ctx.buckets.grid(ctx.answered), (bucket) => {
+    const count = matches.get(bucket) ?? 0;
+    const norm = norms.get(bucket) ?? 0;
+    if (mode === 'timelinevolraw') return { date: toIso(bucket), value: count, norm };
+    const articles = references?.get(bucket);
+    return {
+      date: toIso(bucket),
+      value: norm > 0 ? (100 * count) / norm : 0,
+      ...(articles && { articles }),
+    };
+  });
   return {
     answer: {
       kind: 'timeline',
@@ -585,16 +595,14 @@ function breakdown(
         : docCountryName(value);
 
   type GroupCount = { slot: string; grp: string | null; n: number };
-  const matchRows = ctx.db
-    .prepare<GroupCount>(
-      `SELECT a.date AS slot, a.${column} AS grp, count(*) AS n FROM ${GKG_ARTICLES_TABLE} a WHERE ${ctx.where.sql} GROUP BY a.date, a.${column}`,
-    )
-    .all(...ctx.where.params);
-  const allRows = ctx.db
-    .prepare<GroupCount>(
-      `SELECT date AS slot, ${column} AS grp, count(*) AS n FROM ${GKG_ARTICLES_TABLE} WHERE date BETWEEN ? AND ? GROUP BY date, ${column}`,
-    )
-    .all(ctx.answered.start, ctx.answered.end);
+  const groupCounts = (where: Sql) =>
+    ctx.db
+      .prepare<GroupCount>(
+        `SELECT a.date AS slot, a.${column} AS grp, count(*) AS n FROM ${GKG_ARTICLES_TABLE} a WHERE ${where.sql} GROUP BY a.date, a.${column}`,
+      )
+      .all(...where.params);
+  const matchRows = groupCounts(ctx.where);
+  const allRows = groupCounts(ctx.window);
 
   /** label → bucket → count. Groups merge by label, as DOC's series are named. */
   const fold = (rows: readonly GroupCount[]) => {
@@ -615,12 +623,12 @@ function breakdown(
   };
   const matched = fold(matchRows);
   const all = fold(allRows);
-  const grid = ctx.buckets.grid(ctx.answered.start, ctx.answered.end);
+  const grid = ctx.buckets.grid(ctx.answered);
 
   const series = [...matched.byLabel]
     .map(([label, counts]) => {
       const totals = all.byLabel.get(label);
-      const points = grid.map((bucket) => {
+      const points = mapObserved(grid, (bucket) => {
         const count = counts.get(bucket) ?? 0;
         const denominator = totals?.get(bucket) ?? 0;
         return { date: toIso(bucket), value: denominator > 0 ? (100 * count) / denominator : 0 };
@@ -722,12 +730,14 @@ export function executeMirrorRequest(db: SqliteHandle, req: MirrorRequest): Mirr
   if ('outcome' in answered) return answered;
 
   const rowids = windowRowids(db, answered.start, answered.end);
+  const window = windowSql(answered);
   const ctx: Context = {
     db,
     plan: req.plan,
     answered,
     rowids,
-    where: matchSql(req.plan, answered.start, answered.end, rowids),
+    window,
+    where: matchSql(req.plan, window, rowids),
     buckets: bucketer(bucketStep(req.window)),
   };
 
@@ -763,9 +773,18 @@ export function executeMirrorRequest(db: SqliteHandle, req: MirrorRequest): Mirr
 
 /** Read slot coverage from the ledger. `ready` is the caller's to fill from the mirror status. */
 export function readMirrorCoverage(db: SqliteHandle): Omit<MirrorCoverageStatus, 'ready'> {
-  const { oldest, newest } = bothFeedBounds(db);
-  return {
-    ...(oldest !== null && { oldestSlot: oldest }),
-    ...(newest !== null && { newestSlot: newest }),
-  };
+  const slots = bothFeedSlots(db);
+  const oldestSlot = slots[0];
+  const newestSlot = slots.at(-1);
+  if (!oldestSlot || !newestSlot) return {};
+  if (slots.length === slotInstants(oldestSlot, newestSlot)) return { oldestSlot, newestSlot };
+
+  const missingSlots: string[] = [];
+  let next = toMs(oldestSlot);
+  for (const slot of slots) {
+    const current = toMs(slot);
+    for (; next < current; next += GKG_SLOT_MS) missingSlots.push(gkgSlotFromMs(next));
+    next = current + GKG_SLOT_MS;
+  }
+  return { oldestSlot, newestSlot, missingSlots };
 }

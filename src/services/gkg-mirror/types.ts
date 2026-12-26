@@ -24,7 +24,7 @@ import type {
  *
  * - `keyword`: a word, or a phrase when `phrase` is true, matched by FTS against the keyword
  *   columns (`title`, `persons`, `organizations`, `locations`).
- * - `theme`: an exact GKG theme ID, matched by FTS against `themes` only.
+ * - `theme`: an exact GKG theme ID in the space-delimited `themes` column.
  * - `domain`: suffix match on the lowercase domain (`un.org` matches `catholicsun.org`).
  * - `domainis`: exact lowercase domain.
  * - `sourcelang`: the stored `language` code (`eng`, `spa`), already resolved from a name.
@@ -163,4 +163,6 @@ export type MirrorCoverageStatus = {
   oldestSlot?: string;
   /** Newest slot ingested in both feeds. */
   newestSlot?: string;
+  /** Slot instants between those bounds missing either feed. Omitted for uninterrupted coverage. */
+  missingSlots?: readonly string[];
 };

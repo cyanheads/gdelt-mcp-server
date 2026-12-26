@@ -20,8 +20,8 @@ export const GKG_KEYWORD_COLUMNS = ['title', 'persons', 'organizations', 'locati
 const GKG_FTS_COLUMNS = [...GKG_KEYWORD_COLUMNS, 'themes'] as const;
 
 /**
- * `tokenchars '_'` keeps a GKG theme ID (`TAX_FNCACT_PRESIDENT`) one token, so `theme:X`
- * matches the exact ID and never a longer ID it prefixes.
+ * Underscores keep TAX_FNCACT_PRESIDENT one token. Hyphens still split words in article text,
+ * so theme queries check the complete ID in the stored list after the index lookup.
  */
 const GKG_FTS_TOKENIZER = "unicode61 remove_diacritics 2 tokenchars '_'";
 

@@ -85,6 +85,18 @@ describe('readMirrorCoverage', () => {
     expect(readMirrorCoverage(fixture.handle)).toEqual({});
   });
 
+  it('does not count a pending head or tail as a hole inside coverage', () => {
+    seedGkgBothFeeds(fixture.handle, [at('1100'), at('1115')]);
+    seedGkgSlots(fixture.handle, [
+      { feed: 'english', slot: at('1045') },
+      { feed: 'translation', slot: at('1130') },
+    ]);
+    expect(readMirrorCoverage(fixture.handle)).toEqual({
+      oldestSlot: at('1100'),
+      newestSlot: at('1115'),
+    });
+  });
+
   it('bounds coverage by the slots ingested in both feeds', async () => {
     seedGkgSlots(fixture.handle, [
       { feed: 'english', slot: at('1045') },
@@ -103,7 +115,14 @@ describe('readMirrorCoverage', () => {
     expect(readMirrorCoverage(fixture.handle)).toEqual({
       oldestSlot: at('1100'),
       newestSlot: at('1130'),
+      missingSlots: [at('1115')],
     });
+  });
+
+  it('identifies unrecorded slots as well as incomplete feeds across midnight', () => {
+    seedGkgBothFeeds(fixture.handle, ['20261031233000', at('0015')]);
+    seedGkgSlots(fixture.handle, [{ feed: 'translation', slot: at('0000') }]);
+    expect(readMirrorCoverage(fixture.handle).missingSlots).toEqual(['20261031234500', at('0000')]);
   });
 });
 
@@ -179,6 +198,95 @@ describe('executeMirrorRequest — coverage', () => {
       answeredEnd: '2026-11-01T11:44:59Z',
       missingSlots: 0,
     });
+  });
+});
+
+describe('executeMirrorRequest — gaps inside coverage', () => {
+  let fixture: GkgMirrorFixture;
+  const window = { startDatetime: at('1100'), endDatetime: at('1145') };
+  const query = plan('theme:TAX_FNCACT');
+  beforeAll(async () => {
+    fixture = await openGkgMirrorFixture();
+    seedGkgBothFeeds(fixture.handle, [at('1100'), at('1130'), at('1145')]);
+    seedGkgSlots(fixture.handle, [
+      { feed: 'translation', slot: at('1115') },
+      { feed: 'english', slot: at('1115'), status: 'gap' },
+    ]);
+    const row = (url: string, date: string, tone: number, themes = 'TAX_FNCACT') =>
+      gkgRow({ url, date, domain: 'a.com', language: 'spa', source_country: 'SP', tone, themes });
+    await seedGkgRows(fixture.store, [
+      row('u/first', at('1100'), 2),
+      row('u/partial', at('1115'), 99),
+      row('u/other', at('1130'), 0, ''),
+      row('u/last', at('1145'), 4),
+    ]);
+  });
+  afterAll(async () => {
+    await fixture.cleanup();
+  });
+
+  it('omits incomplete steps but keeps a fully observed zero and elapsed smoothing widths', () => {
+    const request = { kind: 'timeline', mode: 'timelinevolraw', plan: query, window } as const;
+    const raw = answered(fixture, request);
+    expect(raw.coverage.missingSlots).toBe(1);
+    expect(resultOf(raw, 'timeline').result[0]?.data).toEqual([
+      { date: '2026-11-01T11:00:00Z', value: 1, norm: 1 },
+      { date: '2026-11-01T11:30:00Z', value: 0, norm: 1 },
+      { date: '2026-11-01T11:45:00Z', value: 1, norm: 1 },
+    ]);
+    const smoothed = answered(fixture, { ...request, smoothing: 2 });
+    expect(resultOf(smoothed, 'timeline').result[0]?.data).toEqual([
+      { date: '2026-11-01T11:30:00Z', value: 0, norm: 1 },
+      { date: '2026-11-01T11:45:00Z', value: 0.5, norm: 1 },
+    ]);
+  });
+
+  it('excludes the partial feed from articles, totals, tone bins and references', () => {
+    const list = answered(fixture, {
+      kind: 'artlist',
+      sort: 'dateDesc',
+      maxRecords: 10,
+      plan: query,
+      window,
+    });
+    expect(list.matched).toBe(2);
+    expect(resultOf(list, 'artlist').result.articles.map((a) => a.url)).toEqual([
+      'u/last',
+      'u/first',
+    ]);
+    const chart = answered(fixture, { kind: 'tonechart', plan: query, window });
+    expect(resultOf(chart, 'tonechart').result.map((bin) => bin.bin)).toEqual([2, 4]);
+    const info = answered(fixture, {
+      kind: 'timeline',
+      mode: 'timelinevolinfo',
+      plan: query,
+      window,
+    });
+    expect(
+      resultOf(info, 'timeline').result[0]?.data.flatMap(
+        (p) => p.articles?.map((a) => a.url) ?? [],
+      ),
+    ).toEqual(['u/first', 'u/last']);
+  });
+
+  it('uses only common slots in hourly counts, tone means and breakdown denominators', () => {
+    const base = { plan: query, window: { ...window, startDatetime: '20261029000000' } };
+    const raw = answered(fixture, { ...base, kind: 'timeline', mode: 'timelinevolraw' });
+    expect(resultOf(raw, 'timeline').result[0]?.data).toEqual([
+      { date: '2026-11-01T11:00:00Z', value: 2, norm: 3 },
+    ]);
+    const tone = answered(fixture, { ...base, kind: 'timeline', mode: 'timelinetone' });
+    expect(resultOf(tone, 'timeline').result[0]?.data[0]?.value).toBe(3);
+    for (const mode of ['timelinelang', 'timelinesourcecountry'] as const) {
+      const response = answered(fixture, { ...base, kind: 'breakdown', mode });
+      expect(resultOf(response, 'breakdown').result[0]?.data).toEqual([
+        { date: '2026-11-01T11:00:00Z', value: 66.6667 },
+      ]);
+      const fine = answered(fixture, { plan: query, window, kind: 'breakdown', mode });
+      expect(resultOf(fine, 'breakdown').result[0]?.data.map((p) => p.value)).toEqual([
+        100, 0, 100,
+      ]);
+    }
   });
 });
 
@@ -973,7 +1081,7 @@ describe('executeMirrorRequest — predicates', () => {
         tone: -6,
         language: 'eng',
         source_country: 'US',
-        themes: 'MANMADE_DISASTER',
+        themes: 'MANMADE_DISASTER TAX_DISEASE_COVID-19',
       }),
       row('u/catholicsun', {
         domain: 'catholicsun.org',
@@ -985,20 +1093,20 @@ describe('executeMirrorRequest — predicates', () => {
         domain: 'unorg.com',
         tone: 0.5,
         language: 'spa',
-        themes: 'MANMADE_DISASTER_IMPLIED',
+        themes: 'TAX_DISEASE_COVID 19 MANMADE_DISASTER_IMPLIED',
       }),
       row('u/un-uk', {
         domain: 'un.org.uk',
         tone: -12,
         language: 'eng',
         source_country: 'UK',
-        themes: 'TAX_FNCACT',
+        themes: 'TAX_FNCACT TAX_DISEASE_HYDROPS_FETALIS_-',
       }),
       row('u/null', {
         domain: 'example.com',
         tone: null,
         title: 'Tax vote tonight',
-        themes: 'TAX_FNCACT',
+        themes: 'TAX_FNCACT TAX_POLITICAL_PARTY_SOCIALIST_PARTY_-_DIFFERENT',
       }),
     ]);
   });
@@ -1035,6 +1143,19 @@ describe('executeMirrorRequest — predicates', () => {
     ['toneabs>10', ['u/un-uk']],
     ['theme:MANMADE_DISASTER', ['u/un']],
     ['theme:MANMADE_DISASTER_IMPLIED', ['u/unorg']],
+    ['theme:MANMADE_DISASTER-', []],
+    ['theme:tax_disease_covid', ['u/unorg']],
+    ['theme:19', ['u/unorg']],
+    ['theme:"TAX_DISEASE_COVID-19"', ['u/un']],
+    ['theme:TAX_DISEASE_COVID--19', []],
+    ['theme:TAX_DISEASE_HYDROPS_FETALIS_', []],
+    ['theme:TAX_DISEASE_HYDROPS_FETALIS_-', ['u/un-uk']],
+    ['theme:TAX_POLITICAL_PARTY_SOCIALIST_PARTY_-_DIFFERENT', ['u/null']],
+    ['-theme:TAX_DISEASE_COVID', ['u/catholicsun', 'u/null', 'u/un', 'u/un-uk']],
+    ['-theme:TAX_DISEASE_COVID-19 theme:19', ['u/unorg']],
+    ['(theme:TAX_DISEASE_COVID OR theme:TAX_FNCACT)', ['u/null', 'u/un-uk', 'u/unorg']],
+    ['(theme:19 OR tax OR toneabs>10)', ['u/null', 'u/un-uk', 'u/unorg']],
+    ['(theme:TAX_DISEASE_COVID OR domainis:un.org) -theme:19', ['u/un']],
     ['-theme:MANMADE_DISASTER', ['u/catholicsun', 'u/null', 'u/un-uk', 'u/unorg']],
     ['theme:TAX_FNCACT -tax', ['u/un-uk']],
     ['tax', ['u/null']],
@@ -1320,22 +1441,38 @@ describe('executeMirrorRequest — access path to gkg_articles', () => {
     { kind: 'breakdown', mode: 'timelinesourcecountry' },
   ];
 
+  function articleAccesses(request: MirrorRequest) {
+    const statements: Array<{ sql: string; params: SqlValue[] }> = [];
+    expect(executeMirrorRequest(recording(fixture.handle, statements), request).outcome).toBe(
+      'answered',
+    );
+    return statements.flatMap(({ sql, params }) =>
+      fixture.handle
+        .prepare<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params)
+        .map((row) => row.detail)
+        .filter((detail) => /^(SEARCH|SCAN) a\b/.test(detail)),
+    );
+  }
+
+  it('bounds the scan by the requested dates even with a gap in the ledger', () => {
+    seedGkgBothFeeds(fixture.handle, [at('1145')]);
+    const reads = articleAccesses({
+      kind: 'timeline',
+      mode: 'timelinevolraw',
+      window: { ...window, endDatetime: at('1145') },
+      plan: plan('theme:TAX_FNCACT'),
+    });
+    expect(reads).toHaveLength(2);
+    for (const read of reads) expect(read).toContain('date>? AND date<?');
+  });
+
   it.each(['theme:TAX_FNCACT', 'flood', 'theme:TAX_FNCACT -flood', '(flood OR domainis:a.com)'])(
     '%s: every mode reads matches through a date-leading index, never by FTS rowid',
     (query) => {
       for (const kind of kinds) {
-        const statements: Array<{ sql: string; params: SqlValue[] }> = [];
         const request = { ...kind, plan: plan(query), window } as MirrorRequest;
-        expect(executeMirrorRequest(recording(fixture.handle, statements), request).outcome).toBe(
-          'answered',
-        );
-        const accesses = statements.flatMap(({ sql, params }) =>
-          fixture.handle
-            .prepare<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`)
-            .all(...params)
-            .map((row) => row.detail)
-            .filter((detail) => /^(SEARCH|SCAN) a\b/.test(detail)),
-        );
+        const accesses = articleAccesses(request);
         expect(accesses.length, JSON.stringify(kind)).toBeGreaterThan(0);
         for (const access of accesses) {
           expect(access, JSON.stringify(kind)).toMatch(
