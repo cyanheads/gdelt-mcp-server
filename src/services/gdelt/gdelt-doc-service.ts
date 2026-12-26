@@ -25,7 +25,7 @@ import type {
 const DOC_ENDPOINT = '/doc/doc';
 
 /** Per-call fetch options a DOC method passes through to {@link gdeltFetch}. */
-export type DocFetchOptions = Pick<GdeltFetchOptions, 'hasFallback'>;
+export type DocFetchOptions = Pick<GdeltFetchOptions, 'hasFallback' | 'deadline'>;
 
 export type DocTimelineMode = 'timelinevol' | 'timelinevolraw' | 'timelinevolinfo' | 'timelinetone';
 export type DocBreakdownMode = 'timelinelang' | 'timelinesourcecountry';

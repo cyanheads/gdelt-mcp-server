@@ -41,6 +41,7 @@ import {
   docProvenanceEnrichment,
   docProvenanceTrailer,
   mirrorAnswerNotice,
+  mirrorRoutingNote,
 } from '../source-provenance.js';
 
 /**
@@ -89,21 +90,7 @@ function renderExpandedPoints(dates: readonly string[]): string {
 
 export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
   title: 'Get GDELT Coverage Timeline',
-  description:
-    'Retrieve a time series showing when news coverage of a topic spiked, or how average tone shifted over time. ' +
-    'Use mode "volume" for normalized coverage intensity (% of all global coverage per timestep). ' +
-    'Use "volume_raw" for distinct matching-article counts per timestep and norm, the unsmoothed monitored-article denominator; smoothed counts are moving averages. ' +
-    'Use mode "volume_with_articles" for the same signal plus the top articles that drove each spike — ' +
-    'this is the primary signal-detection mode: a single call reveals both the spike and its cause, ' +
-    'avoiding a follow-up gdelt_search_articles call. ' +
-    'Use mode "tone" for average sentiment score per timestep (negative = hostile/fearful, positive = celebratory). ' +
-    'Date resolution is the one GDELT reports, or else inferred from returned intervals: 15 minutes or hours for short windows, days for longer ones. ' +
-    'GDELT answers a timestep without matching coverage with 0 and leaves out a timestep its own data lacks; missingTimesteps counts those left out between the first and last returned. ' +
-    'In volume_with_articles mode each timestep carries its first 3 article links and referenceCount, the number of references GDELT supplied (up to ten), not all matching articles; ' +
-    "name timesteps' dates in points to get only those timesteps, each with its full supplied list. " +
-    'A response carries limit timesteps (default 10, cap 400); when more remain it returns nextOffset — ' +
-    'pass it back as offset with otherwise identical inputs for the next page. ' +
-    'Explicit startDatetime/endDatetime windows may predate the last 3 months in "volume" and "tone" modes; "volume_raw" and "volume_with_articles" cover only the last 3 months.',
+  description: `Retrieve a time series showing when news coverage of a topic spiked, or how average tone shifted over time. Use mode "volume" for normalized coverage intensity (% of all global coverage per timestep). Use "volume_raw" for distinct matching-article counts per timestep and norm, the unsmoothed monitored-article denominator; smoothed counts are moving averages. Use mode "volume_with_articles" for the same signal plus the top articles that drove each spike — this is the primary signal-detection mode: a single call reveals both the spike and its cause, avoiding a follow-up gdelt_search_articles call. Use mode "tone" for average sentiment score per timestep (negative = hostile/fearful, positive = celebratory). Date resolution is the one GDELT reports, or else inferred from returned intervals: 15 minutes or hours for short windows, days for longer ones. GDELT answers a timestep without matching coverage with 0 and leaves out a timestep its own data lacks; missingTimesteps counts those left out between the first and last returned. In volume_with_articles mode each timestep carries its first 3 article links and referenceCount, the number of references GDELT supplied (up to ten), not all matching articles; name timesteps' dates in points to get only those timesteps, each with its full supplied list. A response carries limit timesteps (default 10, cap 400); when more remain it returns nextOffset — pass it back as offset with otherwise identical inputs for the next page. Explicit startDatetime/endDatetime windows may predate the last 3 months in "volume" and "tone" modes; "volume_raw" and "volume_with_articles" cover only the last 3 months.${mirrorRoutingNote()}`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   errors: [

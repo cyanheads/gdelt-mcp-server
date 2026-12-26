@@ -339,6 +339,298 @@ describe('with no mirror attached', () => {
   });
 });
 
+describe('filter-only mirror routing', () => {
+  const search = { ...SEARCH, query: 'theme:MANMADE_DISASTER', sort: 'dateDesc' } as const;
+
+  it.each([
+    { query: 'earthquake' },
+    { query: '"climate change"' },
+    { query: 'theme:FLOOD -rain' },
+    { query: '(theme:FLOOD OR rain)' },
+    { query: 'near20:"rain flood"' },
+    { query: 'unknown:value' },
+    { query: 'sourcecountry:japan' },
+    { query: 'theme:FLOOD -sourcecountry:japan' },
+    { query: '(theme:FLOOD OR sourcecountry:japan)' },
+    { sort: 'relevance' },
+    { sort: 'hybridRel' },
+    { timespan: '15min' },
+    { startDatetime: '20261025115959', endDatetime: NEWEST },
+    { startDatetime: OLDEST, endDatetime: '20261101113001' },
+  ] as const)('keeps DOC first for %j', async (params) => {
+    const mirror = attachMirror();
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const ctx = createMockContext();
+    const { value } = await settle(routeArticleSearch({ ...search, ...params }, ctx));
+    expect(value?.result.articles).toEqual([DOC_ARTICLE]);
+    expect(getEnrichment(ctx)).toEqual({ source: 'doc_api' });
+    expect(mirror.execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['dateDesc', 'theme:MANMADE_DISASTER'],
+    ['dateAsc', '(theme:FLOOD OR domain:example.org) -domainis:example.net'],
+    ['toneAsc', 'sourcelang:english -toneabs>4'],
+    ['toneDesc', 'tone<-2'],
+  ] as const)('skips DOC for %s %s even on zero matches', async (sort, query) => {
+    const mirror = attachMirror({ respond: answered(MIRROR_NO_ARTICLES, 0) });
+    const doc = vi.spyOn(getGdeltDocService(), 'searchArticles');
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const ctx = createMockContext();
+    const { value } = await settle(routeArticleSearch({ ...search, sort, query }, ctx));
+    expect(value?.result).toEqual(MIRROR_NO_ARTICLES.result);
+    expect(value?.held).toEqual(SEARCH_HELD);
+    expect(getEnrichment(ctx)).toEqual({ source: 'gkg_mirror', coverage: SEARCH_COVERAGE });
+    expect(mirror.execute).toHaveBeenCalledOnce();
+    expect(doc).not.toHaveBeenCalled();
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [15, 'gkg_mirror'],
+    [15 + 1 / 60, 'doc_api'],
+    [20, 'doc_api'],
+  ] as const)('routes a 24h window %s minutes after 30 minutes of lag', async (minutes, source) => {
+    vi.setSystemTime(NOW + minutes * MINUTE);
+    attachMirror();
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const ctx = createMockContext();
+    await settle(routeArticleSearch(search, ctx));
+    expect(getEnrichment(ctx)).toMatchObject({
+      source,
+      ...(source === 'gkg_mirror' && { coverage: { answeredEnd: '2026-11-01T11:30:00Z' } }),
+    });
+  });
+
+  it.each([
+    ['20261031114500', 'gkg_mirror'],
+    ['20261031120000', 'doc_api'],
+    ['20261101000000', 'doc_api'],
+    ['20261101113000', 'doc_api'],
+  ] as const)('checks the missing slot %s inside the window only', async (slot, source) => {
+    attachMirror({ status: { ...READY, missingSlots: [slot] } });
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const ctx = createMockContext();
+    await settle(routeArticleSearch(search, ctx));
+    expect(getEnrichment(ctx)).toMatchObject({ source });
+  });
+
+  const failed = { outcome: 'store_error', detail: 'Store unavailable.' } as const;
+
+  it.each([{}, { timespan: '   \n ' }])(
+    'keeps DOC first for its default window even when the mirror covers it (%j)',
+    async (params) => {
+      const mirror = attachMirror({
+        status: { ...READY, oldestSlot: '20260701120000', newestSlot: '20261101120000' },
+      });
+      answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+      const ctx = createMockContext();
+      await settle(
+        routeArticleSearch({ ...UNTIMED, ...params, query: search.query, sort: search.sort }, ctx),
+      );
+      expect(getEnrichment(ctx)).toEqual({ source: 'doc_api' });
+      expect(mirror.execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it('waits out a cooldown after a failed mirror and reuses DOC’s cached answer', async () => {
+    const mirror = attachMirror({ respond: () => failed });
+    answerDoc(() => refused);
+    await closeCooldownGate();
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const first = timed(routeArticleSearch(search, createMockContext()));
+    await vi.advanceTimersByTimeAsync(PRODUCTION_GAP_MS);
+    expect((await first.result()).afterMs).toBe(PRODUCTION_GAP_MS);
+    const ctx = createMockContext();
+    await settle(routeArticleSearch(search, ctx));
+    expect(requestsFor(search.query)).toBe(1);
+    expect(mirror.execute).toHaveBeenCalledTimes(2);
+    expect(getEnrichment(ctx)).toEqual({
+      source: 'doc_api',
+      attempts: [
+        { source: 'gkg_mirror', ...failed },
+        { source: 'doc_api', outcome: 'answered' },
+      ],
+    });
+  });
+
+  it('never converts invalid_query into a mirror refusal or a retry', async () => {
+    const mirror = attachMirror({ respond: () => failed });
+    answerDoc(() => () => new Response('The specified phrase is too short or too long.'));
+    const { error } = await settle(routeArticleSearch(search, createMockContext()));
+    expect(error?.data?.reason).toBe('invalid_query');
+    expect(mirror.execute).toHaveBeenCalledOnce();
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('honors a supplied 30-minute window over timespan and rechecks its exact end', async () => {
+    const window = { startDatetime: '20261101110000', endDatetime: NEWEST };
+    const mirror = attachMirror({
+      respond: () => ({
+        outcome: 'answered',
+        answer: MIRROR_ARTLIST,
+        matched: 1,
+        coverage: {
+          requestedStart: iso(window.startDatetime),
+          requestedEnd: iso(NEWEST),
+          answeredStart: iso(window.startDatetime),
+          answeredEnd: '2026-11-01T11:15:00Z',
+          missingSlots: 0,
+        },
+      }),
+    });
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const ctx = createMockContext();
+    await settle(routeArticleSearch({ ...search, ...window }, ctx));
+    expect(mirror.execute).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ window }),
+      expect.any(AbortSignal),
+    );
+    expect(getEnrichment(ctx)).toMatchObject({
+      source: 'doc_api',
+      attempts: [{ outcome: 'outside_coverage' }, { outcome: 'answered' }],
+    });
+  });
+  it.each([
+    { outcome: 'store_error', status: new Error('private path') },
+    { outcome: 'store_error', respond: () => failed },
+    { outcome: 'not_ready', respond: () => ({ outcome: 'not_ready', detail: 'Lost readiness.' }) },
+    {
+      outcome: 'outside_coverage',
+      respond: () => ({ outcome: 'outside_coverage', detail: 'Expired.' }),
+    },
+    ...[
+      { missingSlots: 1 },
+      { answeredStart: '2026-10-31T12:15:00Z' },
+      { answeredEnd: '2026-11-01T11:00:00Z' },
+    ].map((change) => ({
+      outcome: 'outside_coverage',
+      respond: (): MirrorResponse => ({
+        outcome: 'answered',
+        answer: MIRROR_ARTLIST,
+        matched: 1,
+        coverage: { ...SEARCH_COVERAGE, ...change },
+      }),
+    })),
+  ] satisfies (FakeMirrorOptions & { outcome: string })[])(
+    'asks DOC once after $outcome',
+    async ({ outcome, ...options }) => {
+      const mirror = attachMirror(options);
+      answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+      const ctx = createMockContext();
+      const { value } = await settle(routeArticleSearch(search, ctx));
+      expect(value?.result.articles).toEqual([DOC_ARTICLE]);
+      expect(getEnrichment(ctx)).toMatchObject({
+        source: 'doc_api',
+        attempts: [
+          { source: 'gkg_mirror', outcome },
+          { source: 'doc_api', outcome: 'answered' },
+        ],
+      });
+      expect(JSON.stringify(getEnrichment(ctx))).not.toContain('private path');
+      expect(mirror.status).toHaveBeenCalledOnce();
+      expect(mirror.execute).toHaveBeenCalledTimes('status' in options ? 0 : 1);
+      expect(upstream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ['empty', ok({})],
+    ['rate_limited', refused],
+    ['unavailable', 'hang'],
+  ] as const)('retains both attempts on DOC %s after a store error', async (outcome, response) => {
+    const mirror = attachMirror({ respond: () => failed, delayMs: 25_000 });
+    answerDoc(() => response);
+    const ctx = createMockContext();
+    const { value, error, afterMs } = await settle(routeArticleSearch(search, ctx));
+    const attempts = [
+      { source: 'gkg_mirror', ...failed },
+      { source: 'doc_api', outcome },
+    ];
+    if (outcome === 'empty') {
+      expect(value?.result.articles).toEqual([]);
+      expect(getEnrichment(ctx)).toEqual({ source: 'doc_api', attempts });
+    } else {
+      expect(error?.data).toMatchObject({ reason: `gdelt_${outcome}`, attempts });
+      if (outcome === 'rate_limited') expect(error?.code).toBe(JsonRpcErrorCode.RateLimited);
+      else expect(afterMs).toBe(55_000);
+    }
+    expect(mirror.execute).toHaveBeenCalledOnce();
+  });
+
+  it('reports only the mirror attempt if the deadline leaves no time to start DOC', async () => {
+    attachMirror({ delayMs: Number.POSITIVE_INFINITY });
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const { error, afterMs } = await settle(routeArticleSearch(search, createMockContext()));
+    expect(afterMs).toBe(55_000);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      message: expect.stringContaining('deadline passed before the DOC request could start'),
+      data: {
+        reason: 'gdelt_unavailable',
+        retryable: true,
+        attempts: [{ source: 'gkg_mirror', outcome: 'store_error' }],
+      },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('can still dispatch DOC with one millisecond left after the mirror fails', async () => {
+    attachMirror({ delayMs: 54_999, respond: () => failed });
+    answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+    const { value, afterMs } = await settle(routeArticleSearch(search, createMockContext()));
+    expect(afterMs).toBe(54_999);
+    expect(value?.result.articles).toEqual([DOC_ARTICLE]);
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, 15])(
+    'uses a %i-minute-old cached DOC answer at the routing deadline',
+    async (age) => {
+      const fixed = { ...search, startDatetime: '20261101110000', endDatetime: NEWEST };
+      answerDoc(() => ok({ articles: [DOC_ARTICLE] }));
+      await routeArticleSearch(fixed, createMockContext());
+      vi.setSystemTime(NOW + age * MINUTE);
+      attachMirror({ delayMs: Number.POSITIVE_INFINITY });
+      const ctx = createMockContext();
+      const { value, afterMs } = await settle(routeArticleSearch(fixed, ctx));
+      expect(afterMs).toBe(55_000);
+      expect(value?.result.articles).toEqual([DOC_ARTICLE]);
+      expect(upstream).toHaveBeenCalledOnce();
+      if (age === 0) expect(getEnrichment(ctx)).not.toHaveProperty('staleResponse');
+      else
+        expect(getEnrichment(ctx)).toMatchObject({
+          staleResponse: { reason: 'gdelt_unavailable' },
+        });
+    },
+  );
+
+  it('propagates cancellation while the primary mirror answers', async () => {
+    const controller = new AbortController();
+    attachMirror({ delayMs: 1000 });
+    answerDoc(() => ok({}));
+    const ctx = createMockContext({ signal: controller.signal });
+    const pending = timed(routeArticleSearch(search, ctx));
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort(new Error('cancelled'));
+    expect((await pending.result()).error).toBe(controller.signal.reason);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('keeps the short-window decision ahead of a fully eligible query', async () => {
+    attachMirror();
+    const ctx = createMockContext();
+    await settle(routeArticleSearch({ ...search, ...SHORT }, ctx));
+    expect(getEnrichment(ctx)).toMatchObject({
+      attempts: [
+        { source: 'doc_api', outcome: 'window_too_short' },
+        { source: 'gkg_mirror', outcome: 'answered' },
+      ],
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
 // ─── Outcome table ────────────────────────────────────────────────────────────
 
 describe('DOC answers with data', () => {
@@ -1502,8 +1794,24 @@ describe('each DOC call', () => {
   ] as const;
 
   describe.each(CALLS)('$name', (call) => {
-    it('builds its mirror request and returns the mirror’s answer when DOC refuses', async () => {
+    it('answers the covered filter locally without consulting DOC', async () => {
       const mirror = attachMirror({ respond: answered(call.answer as MirrorResult, 3) });
+      const ctx = createMockContext();
+      const { value } = await settle<DocRouted<unknown>>(call.run(ctx));
+      expect(upstream).not.toHaveBeenCalled();
+      expect(mirror.execute).toHaveBeenCalledExactlyOnceWith(
+        { ...call.request, plan: PLAN, window: WINDOW_24H },
+        expect.any(AbortSignal),
+      );
+      expect(value?.standIn).toMatchObject({ standsInFor: 'preferred', matched: 3 });
+      expect(getEnrichment(ctx)).toEqual({ source: 'gkg_mirror', coverage: SEARCH_COVERAGE });
+    });
+
+    it('builds its mirror request and returns the mirror’s answer when DOC refuses', async () => {
+      const mirror = attachMirror({
+        status: { ...READY, missingSlots: ['20261101000000'] },
+        respond: answered(call.answer as MirrorResult, 3),
+      });
       answerDoc(() => refused);
       const ctx = createMockContext();
 
@@ -1525,6 +1833,7 @@ describe('each DOC call', () => {
           standsInFor: 'rate_limited',
           matched: 3,
           keywords: 'none',
+          ...(call.request.kind === 'tonechart' && { references: 'newest_first' }),
           ...('excludedWithoutCountry' in mapped && {
             excludedWithoutCountry: mapped.excludedWithoutCountry,
           }),
@@ -1535,7 +1844,10 @@ describe('each DOC call', () => {
     });
 
     it('treats its own empty DOC shape as empty and consults the mirror', async () => {
-      const mirror = attachMirror({ respond: answered(call.answer as MirrorResult, 3) });
+      const mirror = attachMirror({
+        status: { ...READY, missingSlots: ['20261101000000'] },
+        respond: answered(call.answer as MirrorResult, 3),
+      });
       answerDoc(() => ok(call.empty));
       const ctx = createMockContext();
 

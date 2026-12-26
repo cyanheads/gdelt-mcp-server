@@ -17,6 +17,7 @@ import type { MirrorCoverageStatus, MirrorResult } from '@/services/gkg-mirror/t
 import {
   attachMirror,
   DOC_429_DETAIL,
+  FULL_COVERAGE,
   MIRROR_DIVERGENCE_SENTENCE,
   MIRROR_KEYWORD_CASES,
   MIRROR_NO_MATCH_SENTENCE,
@@ -1108,6 +1109,34 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
     '12 matching articles from outlets with no known source country were left out of the country series.';
   const notice = (result: { structuredContent?: unknown }) =>
     (result.structuredContent as { notice?: string }).notice;
+
+  it.each(['cold', 'warm'])(
+    'bypasses a %s DOC cache for covered filters on both surfaces',
+    async (cache) => {
+      const input = { ...INPUT, query: 'theme:MANMADE_DISASTER' };
+      const fetch = doc.answerDoc({ body: DOC_BREAKDOWN });
+      if (cache === 'warm') {
+        const earlier = await runToolContract(gdeltGetCoverageBreakdown, input);
+        expect(earlier.structuredContent).toBeDefined();
+        expect(fetch).toHaveBeenCalledOnce();
+        fetch.mockClear();
+      }
+      const mirror = attachMirror(mirrorAnswers(MIRROR_BREAKDOWN, 1, FULL_COVERAGE));
+      const result = await runToolContract(gdeltGetCoverageBreakdown, input);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(mirror.execute).toHaveBeenCalledOnce();
+      expect(result.structuredContent).toMatchObject({ source: 'gkg_mirror' });
+      expect(result.structuredContent).not.toHaveProperty('attempts');
+      const text = contentText(result);
+      expect(text).toContain(SOURCE_LINE.gkg_mirror);
+      expect(text).not.toContain('**Attempts:**');
+      for (const surface of [text, notice(result)]) {
+        expect(surface).toContain('DOC was not asked');
+        expect(surface).toContain('Shares and counts are computed over mirrored articles');
+        expect(surface).not.toContain('selects article references newest first');
+      }
+    },
+  );
 
   it('with no mirror, adds no source field and renders as before', async () => {
     doc.answerDoc({ body: DOC_BREAKDOWN });

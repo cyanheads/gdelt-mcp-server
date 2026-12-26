@@ -177,7 +177,7 @@ GDELT-specific:
 
 - Shared request pacer across the DOC, Context, and TV tools: one request in flight at 1 req/5s across all three, with a backoff per API (5s, doubling to 60s) after that API's own rate-limit responses, which does not hold the other two
 - In-process response cache for DOC, Context, and TV requests, bounded to 128 MiB. An identical request is answered from memory for 15 minutes (24 hours once its explicit window ended more than a day earlier), without a pacer slot, and concurrent identical calls share one fetch. When GDELT rate-limits the refetch, is unavailable (5xx, timeouts), or answers it empty, the stored answer stands in for up to 24 hours after its fetch (a `timespan` answer only while younger than the timespan), and the response says so in `staleResponse`; an invalid query, an unparseable body, or a cancelled call never falls back. A call holding such an answer waits on GDELT at most 45 s, and not at all while its own API (DOC, TV, or Context) is cooling down after a rate limit
-- Optional local GKG mirror that answers the four DOC tools when the DOC API refuses or returns nothing, and for an explicit window under 30 minutes, which DOC never receives; see [Local GKG mirror](#local-gkg-mirror)
+- Optional [local GKG mirror](#local-gkg-mirror) for covered filter-only queries, explicit windows under 30 minutes, and fallback when DOC refuses or returns nothing
 - Structured `stations` arrays instead of raw TV query syntax
 - GKG theme lookup held in memory after first download
 
@@ -186,7 +186,7 @@ Agent-friendly output:
 - Query echo on every response: the original query and the `timespan` sent (a window the call ran on instead is in `windowClamp`), so calls chain without re-deriving parameters
 - Typed series `label` fields (`"Volume Intensity"`, `"Average Tone"`, language/country names) instead of positional arrays
 - Station metadata with an `isActive` boolean and ISO 8601 dates
-- Zero matches return the normal output shape with empty arrays and a `notice` on how to broaden the query. On the DOC tools the notice also says GDELT returns empty answers when overloaded, so retry before treating the result as no coverage
+- Empty results include a `notice` on how to broaden the query. DOC can return an empty answer under load. A mirror zero applies only to the records and fields the mirror searched
 - Provenance fields: `staleResponse` (`fetchedAt`, `ageSeconds`, `reason`) on every DOC, Context, and TV tool when a stored answer was served; `source`, `attempts`, and `coverage` on the four DOC tools while a mirror is configured
 
 ## Getting started
@@ -371,13 +371,26 @@ The Dockerfile defaults to HTTP transport, stateless session mode, and logs to `
 
 The DOC API sometimes refuses requests for long stretches, or answers empty while overloaded. The optional mirror keeps a local SQLite copy of GDELT's Global Knowledge Graph (GKG), the English and translingual feeds GDELT publishes every 15 minutes on `data.gdeltproject.org`, so the four DOC tools (`gdelt_search_articles`, `gdelt_get_coverage_timeline`, `gdelt_get_tone_distribution`, `gdelt_get_coverage_breakdown`) can still answer. It is off unless `GDELT_MIRROR_PATH` is set. TV tools, sentence search, and theme search never use it.
 
-**When it answers.** DOC is asked first (a stored answer to the identical request counts as DOC's, and wins over the mirror), and the mirror answers when DOC is rate-limited, unavailable, or returns nothing. An empty DOC answer is replaced only if the mirror finds at least one match. An explicit window under 30 minutes, which DOC refuses as too short, is never sent to DOC: the mirror answers it, with matches or none, and `attempts` opens with DOC's `window_too_short`. Where the mirror cannot answer, the call fails `invalid_date_range`, naming the mirror's reason. Invalid queries and cancelled calls never reach it. A mirror answer carries `source: "gkg_mirror"`, `attempts` (what each source did), and `coverage` when the mirror holds less than the requested window, and the `notice` says why it answered. When the mirror cannot answer (no completed init, a query operator it can't evaluate, a window outside what it holds), DOC's error is returned with the mirror's reason in the message and a hint.
+**Which source answers?**
+
+| Request | Routing |
+|---|---|
+| Explicit window under 30 minutes | DOC never receives it. The mirror answers if possible, even with zero matches. Otherwise the call fails with `invalid_date_range`. The first attempt records `window_too_short` when a mirror is configured. |
+| Covered window and only `theme:`, `domain:`, `domainis:`, `sourcelang:`, `tone` or `toneabs` filters | The mirror answers directly, bypassing DOC and its cache. For article search, choose a date or tone sort. The default `relevance` and `hybridRel` require DOC's ranking. If the mirror fails, the server tries DOC. |
+| Other requests, including keywords, `sourcecountry:` and the default three-month window | DOC goes first. A stored DOC answer wins over fallback. If DOC is rate-limited or unavailable, the mirror can answer instead. It replaces an empty DOC result only when it finds a match. |
+
+Both feeds must cover the requested window for a direct filter search. A `timespan` may extend up to 45 minutes past the newest shared slot if it still includes at least one complete slot. Explicit dates take precedence and get no such extension.
+
+Read `source` and the `notice` before comparing results. A direct mirror hit returns `source: "gkg_mirror"` without a DOC attempt. When both sources were considered, `attempts` lists their outcomes in order. If neither can answer a refused request, the error preserves DOC's reason and includes the mirror's outcome. Cancellation stops the call. A DOC query error does not trigger fallback.
+
+For partial mirror answers, `coverage` gives the actual bounds and counts missing 15-minute slots. A slot missing either feed contributes no articles or denominator. A bucket with no complete slots is absent from the series, and smoothing uses only observed values within the elapsed interval.
 
 **How its answers differ from DOC's.**
 
 - Keywords match titles and entity names (persons, organizations, locations), not article text. Translated articles keep their source-language titles.
 - `theme:` matches the exact theme ID. GKG themes are tagged on translated articles too, so a `theme:` element in place of a keyword reaches non-English coverage the keyword misses; the notice says so when the query requires a keyword. `sourcecountry:` and country breakdowns use GDELT's 2015 domain-to-country file, which covered 83–92% of sampled rows; matching articles from outlets it doesn't list are left out of country series and counted in the notice.
-- Counts, shares, and the `volume_raw` denominator are over mirrored articles, so they differ from DOC's figures. Shares, tone means, and smoothed values the mirror computes carry four decimals, as DOC's normalized values do.
+- Counts, shares, and the `volume_raw` denominator are over mirrored articles, so they can differ from DOC's figures. Shares, tone means, and smoothed values the mirror computes carry four decimals, as DOC's normalized values do.
+- For filter-only queries the mirror picks the newest article references for `volume_with_articles` and tone bins.
 - `nearN:`, `repeatN:`, the image operators (`imagetag:` and the rest), unknown `name:` operators, and comparisons other than `tone`/`toneabs` are not compiled; a `sourcelang:` or `sourcecountry:` value it can't resolve is refused too. It also refuses an unquoted keyword that is one character or contains a hyphen, an OR group that nests or contains an exclusion, an excluded OR group, and a query of more than 100 elements or 1,000 characters. The mirror declines a query that uses any of these, and the error or the `attempts` detail names which.
 
 **Enable it.**
@@ -409,7 +422,7 @@ docker exec gdelt bun run mirror:init
 | `src/index.ts` | `createApp()` entry point — registers tools and inits services. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Eleven tools across the DOC, Context, and TV APIs and the GKG theme lookup. |
-| `src/services/gdelt` | `GdeltDocService`, `GdeltContextService`, and `GdeltTvService` wrapping the DOC, Context, and TV APIs, a rate-limit cooldown per API in front of the request slot all three share, the response cache that serves repeated and stale answers, the router that falls back to the mirror on DOC calls, and `GdeltThemeService` for the GKG theme lookup. |
+| `src/services/gdelt` | `GdeltDocService`, `GdeltContextService`, and `GdeltTvService` wrapping the DOC, Context, and TV APIs, a rate-limit cooldown per API in front of the request slot all three share, the response cache that serves repeated and stale answers, the router that selects DOC or the mirror, and `GdeltThemeService` for the GKG theme lookup. |
 | `src/services/gkg-mirror` | The optional local GKG mirror: feed download and parsing, the SQLite store and its worker thread, the DOC query compiler, and the queries that emulate the four DOC modes. |
 | `scripts` | Repository tooling, including the `mirror:init`, `mirror:refresh`, and `mirror:verify` scripts. |
 | `tests/` | Unit and integration tests mirroring `src/`. |

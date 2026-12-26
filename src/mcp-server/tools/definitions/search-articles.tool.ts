@@ -46,6 +46,7 @@ import {
   docProvenanceEnrichment,
   docProvenanceTrailer,
   mirrorAnswerNotice,
+  mirrorRoutingNote,
 } from '../source-provenance.js';
 import {
   discloseWindowClamp,
@@ -110,8 +111,7 @@ function articleTimespanClamp(input: {
 
 export const gdeltSearchArticles = tool('gdelt_search_articles', {
   title: 'Search GDELT Articles',
-  description:
-    'Search the last 3 months of global news coverage (65+ languages) using the GDELT DOC API. Fetches up to 250 articles with URL, title, source domain, language, country, the date GDELT saw each one, and social image URL, and returns every fetched article inside the requested window. Query supports full GDELT syntax: phrases ("bird flu"), boolean OR ((flu OR pandemic)), source country (sourcecountry:china), source language (sourcelang:spanish), domain (domain:who.int), GKG theme (theme:TAX_DISEASE_OUTBREAK — find identifiers with gdelt_search_themes), tone filter (tone<-5 for negative), proximity (near20:"flu virus"), and repeat (repeat3:"outbreak"). 250 is a hard per-call ceiling and GDELT offers no cursor: when a query fills it, re-query narrower startDatetime/endDatetime windows — the response hands back the exact windows to use where narrower ones exist. Note: this API covers only the most recent 3 months — use gdelt_search_tv for historical TV transcripts back to 2009.',
+  description: `Search the last 3 months of global news coverage (65+ languages) using the GDELT DOC API. Fetches up to 250 articles with URL, title, source domain, language, country, the date GDELT saw each one, and social image URL, and returns every fetched article inside the requested window. Query supports full GDELT syntax: phrases ("bird flu"), boolean OR ((flu OR pandemic)), source country (sourcecountry:china), source language (sourcelang:spanish), domain (domain:who.int), GKG theme (theme:TAX_DISEASE_OUTBREAK — find identifiers with gdelt_search_themes), tone filter (tone<-5 for negative), proximity (near20:"flu virus"), and repeat (repeat3:"outbreak"). 250 is a hard per-call ceiling and GDELT offers no cursor: when a query fills it, re-query narrower startDatetime/endDatetime windows — the response hands back the exact windows to use where narrower ones exist. Note: this API covers only the most recent 3 months — use gdelt_search_tv for historical TV transcripts back to 2009.${mirrorRoutingNote(true)}`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   errors: [

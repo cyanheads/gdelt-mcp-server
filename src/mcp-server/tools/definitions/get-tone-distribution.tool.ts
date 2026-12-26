@@ -38,6 +38,7 @@ import {
   docProvenanceEnrichment,
   docProvenanceTrailer,
   mirrorAnswerNotice,
+  mirrorRoutingNote,
 } from '../source-provenance.js';
 
 /**
@@ -83,17 +84,7 @@ function peakBin(bins: Array<{ bin: number; count: number }>): number | undefine
 
 export const gdeltGetToneDistribution = tool('gdelt_get_tone_distribution', {
   title: 'Get GDELT Tone Distribution',
-  description:
-    'Get the tonal distribution of articles matching a query as a histogram (bins approximately -30 to +30). ' +
-    'Unlike a single average tone score, the histogram reveals whether coverage is uniformly negative, ' +
-    'bimodal (some articles extremely positive and some extremely negative), or clustered near neutral. ' +
-    'Each bin carries its first 3 representative article links and referenceCount, how many GDELT returned; ' +
-    'name bins in the bins input to get only those bins, each with every link. ' +
-    'A response carries limit bins (default 10, cap 400); when more remain it returns nextOffset — ' +
-    'pass it back as offset with otherwise identical inputs for the next page. ' +
-    'Distinct from gdelt_get_coverage_timeline (mode: tone) — this is a snapshot distribution ' +
-    'across all matching articles, not a time series. ' +
-    'Use gdelt_get_coverage_timeline with mode "tone" to see how sentiment shifted over time.',
+  description: `Get the tonal distribution of articles matching a query as a histogram (bins approximately -30 to +30). Unlike a single average tone score, the histogram reveals whether coverage is uniformly negative, bimodal (some articles extremely positive and some extremely negative), or clustered near neutral. Each bin carries its first 3 representative article links and referenceCount, how many GDELT returned; name bins in the bins input to get only those bins, each with every link. A response carries limit bins (default 10, cap 400); when more remain it returns nextOffset — pass it back as offset with otherwise identical inputs for the next page. Distinct from gdelt_get_coverage_timeline (mode: tone) — this is a snapshot distribution across all matching articles, not a time series. Use gdelt_get_coverage_timeline with mode "tone" to see how sentiment shifted over time.${mirrorRoutingNote()}`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   errors: [

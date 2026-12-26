@@ -2,9 +2,8 @@
  * @fileoverview Routes the four DOC tool calls — article search, timeline, tone distribution, and
  * breakdown — between the GDELT DOC API and the server's local GKG mirror. With no mirror attached,
  * every call goes to DOC exactly as the DOC service makes it and nothing is added to the answer.
- * With one, DOC answers first, and the mirror answers in its place when DOC refuses the request
- * (`gdelt_rate_limited`, `gdelt_unavailable`) or answers empty; every answer then carries `source`,
- * and `attempts` and `coverage` when the mirror was consulted.
+ * A ready mirror answers covered field filters first. For other queries it can stand in on an
+ * empty answer or refusal from DOC. A second source is tried at most once in either direction.
  *
  * An explicit window shorter than DOC accepts is decided before DOC is touched: it is never sent,
  * paced, or looked up in the response cache. The mirror answers it when it can, with `attempts`
@@ -18,16 +17,19 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import { McpError, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { McpError, serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import {
   articleSearchTimespan,
   DOC_SHORT_WINDOW_HINT,
   describeShortDocWindow,
+  parseGdeltDatetime,
   resolveEffectiveWindow,
+  toGdeltDatetime,
 } from '@/mcp-server/tools/date-range.js';
 import { quoteText } from '@/mcp-server/tools/markdown-escape.js';
 import { compileDocQuery, requiresKeyword } from '../gkg-mirror/doc-query-compiler.js';
+import { GKG_SLOT_MS } from '../gkg-mirror/gkg-feed.js';
 import type { GkgMirrorClient } from '../gkg-mirror/gkg-mirror-client.js';
 import type {
   MirrorCoverageStatus,
@@ -50,7 +52,7 @@ import {
   type TimelineSeries,
   type ToneHistogramBin,
 } from './gdelt-doc-service.js';
-import { gdeltRefusalReason } from './gdelt-fetch.js';
+import { GDELT_UNAVAILABLE_DATA, gdeltRefusalReason } from './gdelt-fetch.js';
 import type { DocAttempt, DocCoverage, DocStoodInFor, MirrorStandIn } from './types.js';
 
 /**
@@ -59,6 +61,9 @@ import type { DocAttempt, DocCoverage, DocStoodInFor, MirrorStandIn } from './ty
  * what remains before this, so the call settles inside the 60 seconds MCP clients commonly allow.
  */
 const MIRROR_ANSWER_DEADLINE_MS = 55_000;
+
+/** Relative windows may trail the current time by up to three GKG publications. */
+const MAX_MIRROR_LAG_MS = 3 * GKG_SLOT_MS;
 
 /** DOC's window for a call that sets neither a timespan nor dates. */
 const DOC_DEFAULT_TIMESPAN = '3months';
@@ -192,7 +197,7 @@ type DocQueryParams = Pick<DocToneParams, 'query' | 'timespan' | 'startDatetime'
 
 /** One DOC call, as the router asks each source for it. */
 type DocCall<T> = {
-  /** DOC's answer; the fetch options are passed only while the mirror stands behind DOC. */
+  /** DOC's answer with a fallback or a remaining deadline when both sources can be tried. */
   doc: (...options: [] | [DocFetchOptions]) => Promise<T>;
   isEmpty: (result: T) => boolean;
   mirrorRequest: (plan: MirrorQueryPlan, window: MirrorWindow) => MirrorRequest;
@@ -214,15 +219,14 @@ type MirrorRefusal = {
  * window it holds, or why it cannot.
  */
 type MirrorReadiness =
-  | { ready: true; request: MirrorRequest; held: MirrorWindow }
-  | { ready: false; refusal: MirrorRefusal };
+  | { ready: true; request: MirrorRequest; held: MirrorWindow; preferMirror: boolean }
+  | { ready: false; refusal: MirrorRefusal; preferMirror?: boolean };
 
 /** The mirror's answer and the request it answered, or why it did not answer. */
 type MirrorConsulted =
   | {
       answered: true;
       request: MirrorRequest;
-      held: MirrorWindow;
       response: Extract<MirrorResponse, { outcome: 'answered' }>;
     }
   | { answered: false; refusal: MirrorRefusal };
@@ -239,6 +243,24 @@ async function route<T>(
 
   const startedAt = Date.now();
   const readiness = await mirrorReadiness(mirror, params, call, ctx);
+  if (readiness.preferMirror) {
+    const consulted = await consultMirror(mirror, readiness, startedAt, ctx);
+    ctx.signal.throwIfAborted();
+    if (
+      consulted.answered &&
+      coversRequest(consulted.response.coverage, Boolean(params.startDatetime))
+    ) {
+      return answerFromMirror(ctx, call, undefined, consulted);
+    }
+    const refusal: MirrorRefusal = consulted.answered
+      ? {
+          outcome: 'outside_coverage',
+          detail: 'The local GKG mirror lost coverage of the requested window during the query.',
+          hint: 'Retry with a window covered by both GKG feeds.',
+        }
+      : consulted.refusal;
+    return retryWithDoc(call, refusal, startedAt, ctx);
+  }
   let answer: T;
   try {
     answer = await (readiness.ready ? call.doc({ hasFallback: true }) : call.doc());
@@ -270,6 +292,52 @@ async function route<T>(
     ],
   });
   return { result: answer };
+}
+
+/** No mirror remains behind DOC. Keep the normal cache, cooldown and retry path. */
+async function retryWithDoc<T>(
+  call: DocCall<T>,
+  refusal: MirrorRefusal,
+  startedAt: number,
+  ctx: Context,
+): Promise<DocRouted<T>> {
+  const first = refusalAttempt(refusal);
+  let result: T;
+  try {
+    result = await call.doc({
+      deadline: {
+        atMs: startedAt + MIRROR_ANSWER_DEADLINE_MS,
+        beforeDispatch: () =>
+          serviceUnavailable('The routing deadline passed before the DOC request could start.', {
+            ...GDELT_UNAVAILABLE_DATA,
+            attempts: [first],
+            recovery: { hint: 'Retry the call after a short delay.' },
+          }),
+      },
+    });
+  } catch (error) {
+    if (ctx.signal.aborted || !(error instanceof McpError) || error.data?.attempts) throw error;
+    const attempt = docRefusal(error);
+    if (!attempt) throw error;
+    throw refusalError(error, [first, attempt], refusal);
+  }
+  ctx.signal.throwIfAborted();
+  ctx.enrich({
+    source: 'doc_api',
+    attempts: [first, { source: 'doc_api', outcome: call.isEmpty(result) ? 'empty' : 'answered' }],
+  });
+  return { result };
+}
+
+/** Recheck the worker's actual coverage in case a refresh moved it after the status read. */
+function coversRequest(coverage: DocCoverage, explicit: boolean): boolean {
+  return (
+    coverage.missingSlots === 0 &&
+    coverage.answeredStart === coverage.requestedStart &&
+    (explicit
+      ? coverage.answeredEnd === coverage.requestedEnd
+      : Date.parse(coverage.requestedEnd) - Date.parse(coverage.answeredEnd) <= MAX_MIRROR_LAG_MS)
+  );
 }
 
 /**
@@ -321,7 +389,10 @@ async function mirrorReadiness<T>(
           : 'A query with a word, phrase, or GKG-field operator lets the local GKG mirror answer while GDELT refuses.'),
     });
   }
-  const window = requestedWindow(params);
+  // Explicit dates win. A blank timespan uses DOC's default, never a caller-selected window.
+  const explicit = Boolean(params.startDatetime && params.endDatetime);
+  const timespan = !explicit && params.timespan?.trim();
+  const window = resolveEffectiveWindow({ ...params, timespan: timespan || DOC_DEFAULT_TIMESPAN });
   if (!window) {
     return cannot({
       outcome: 'not_compiled',
@@ -330,11 +401,17 @@ async function mirrorReadiness<T>(
     });
   }
 
+  const request = call.mirrorRequest(compiled.plan, window);
+  const eligible =
+    (explicit || Boolean(timespan)) &&
+    request.plan.filterOnly &&
+    !request.plan.kinds.includes('sourcecountry') &&
+    (request.kind !== 'artlist' || (request.sort !== 'relevance' && request.sort !== 'hybridRel'));
   let status: MirrorCoverageStatus;
   try {
     status = await mirror.status(ctx.signal);
   } catch (error) {
-    if (ctx.signal.aborted) throw error;
+    if (ctx.signal.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
     logger.error(
       'GKG mirror did not report its status',
       error instanceof Error ? error : new Error(String(error)),
@@ -343,7 +420,11 @@ async function mirrorReadiness<T>(
         additionalContext: { requestId: ctx.requestId },
       }),
     );
-    return cannot(storeError('The local GKG mirror did not report its status.'));
+    return {
+      ready: false,
+      refusal: storeError('The local GKG mirror did not report its status.'),
+      preferMirror: eligible,
+    };
   }
   // A caller who left as the status arrived goes no further.
   ctx.signal.throwIfAborted();
@@ -373,7 +454,18 @@ async function mirrorReadiness<T>(
   const clamp = (at: string) => (at < oldestSlot ? oldestSlot : at > newestSlot ? newestSlot : at);
   return {
     ready: true,
-    request: call.mirrorRequest(compiled.plan, window),
+    request,
+    preferMirror:
+      eligible &&
+      window.startDatetime >= oldestSlot &&
+      (window.endDatetime <= newestSlot ||
+        (!explicit &&
+          parseGdeltDatetime(window.endDatetime).getTime() -
+            parseGdeltDatetime(newestSlot).getTime() <=
+            MAX_MIRROR_LAG_MS)) &&
+      !status.missingSlots?.some(
+        (slot) => slot >= window.startDatetime && slot <= window.endDatetime,
+      ),
     held: { startDatetime: clamp(window.startDatetime), endDatetime: clamp(window.endDatetime) },
   };
 }
@@ -410,9 +502,10 @@ async function consultMirror(
     clearTimeout(timer);
   }
 
+  ctx.signal.throwIfAborted();
   switch (response.outcome) {
     case 'answered':
-      return { answered: true, request: readiness.request, held: readiness.held, response };
+      return { answered: true, request: readiness.request, response };
     case 'not_ready':
       return {
         answered: false,
@@ -443,28 +536,39 @@ async function consultMirror(
 function answerFromMirror<T>(
   ctx: Context,
   call: DocCall<T>,
-  docAttempt: DocStandInAttempt,
+  docAttempt: DocStandInAttempt | undefined,
   {
-    request: { plan },
-    held,
+    request,
     response: { answer, coverage, matched },
   }: Extract<MirrorConsulted, { answered: true }>,
 ): DocRouted<T> {
   const { result, excludedWithoutCountry } = call.fromMirror(answer);
+  const { plan } = request;
+  const standsInFor = docAttempt?.outcome ?? 'preferred';
   ctx.enrich({
     source: 'gkg_mirror',
-    attempts: [docAttempt, { source: 'gkg_mirror', outcome: matched > 0 ? 'answered' : 'empty' }],
+    ...(docAttempt && {
+      attempts: [docAttempt, { source: 'gkg_mirror', outcome: matched > 0 ? 'answered' : 'empty' }],
+    }),
     ...(isPartial(coverage) && { coverage }),
   });
   ctx.log.info('DOC call answered from the local GKG mirror', {
-    standsInFor: docAttempt.outcome,
+    standsInFor,
     matched,
   });
   return {
     result,
-    held,
+    held: {
+      startDatetime: toGdeltDatetime(new Date(coverage.answeredStart)),
+      endDatetime: toGdeltDatetime(new Date(coverage.answeredEnd)),
+    },
     standIn: {
-      standsInFor: docAttempt.outcome,
+      standsInFor,
+      ...(plan.filterOnly &&
+        (request.kind === 'tonechart' ||
+          (request.kind === 'timeline' && request.mode === 'timelinevolinfo')) && {
+          references: 'newest_first',
+        }),
       matched,
       keywords: plan.filterOnly ? 'none' : requiresKeyword(plan) ? 'required' : 'unrequired',
       ...(excludedWithoutCountry !== undefined && { excludedWithoutCountry }),
@@ -565,20 +669,6 @@ function isPartial(coverage: DocCoverage): boolean {
     coverage.answeredStart !== coverage.requestedStart ||
     coverage.answeredEnd !== coverage.requestedEnd
   );
-}
-
-/**
- * The window DOC answers, in `applyTimeRange`'s precedence: explicit boundaries, then a non-blank
- * timespan resolved against now, then DOC's three-month default. `undefined` for a timespan this
- * server cannot resolve.
- */
-function requestedWindow({
-  timespan,
-  startDatetime,
-  endDatetime,
-}: DocQueryParams): MirrorWindow | undefined {
-  if (startDatetime && endDatetime) return { startDatetime, endDatetime };
-  return resolveEffectiveWindow({ timespan: timespan?.trim() ? timespan : DOC_DEFAULT_TIMESPAN });
 }
 
 function mismatchedAnswer(expected: MirrorResult['kind'], answer: MirrorResult): Error {

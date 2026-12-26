@@ -184,13 +184,19 @@ export type GdeltFetchOptions = {
    * cooldown or at the budget, instead of rejecting.
    */
   hasFallback?: boolean;
+  /** A caller that already tried another source can exhaust its budget before reaching the pacer. */
+  deadline?: { atMs: number; beforeDispatch: () => McpError };
 };
 
 /**
- * When a caller holding something else to answer with stops waiting on a shared fetch: at the
- * epoch-millisecond instant `at`, if `holds()` still says it holds it then.
+ * A waiter leaves a shared fetch at its own deadline, or earlier if it still has a fallback.
+ * All timestamps here are epoch milliseconds.
  */
-type FallbackBudget = { readonly at: number; readonly holds: () => boolean };
+type WaitBudget = {
+  startedAt: number;
+  deadlineAtMs: number | undefined;
+  fallback?: { at: number; holds: () => boolean };
+};
 
 /** Freshness of an answer whose window may still be filling: GDELT 2.0's update interval. */
 const GDELT_FRESH_MS = 15 * 60 * 1000;
@@ -253,7 +259,7 @@ export async function gdeltFetch<T>(
   ctx: Context,
   operation: string,
   apiLabel: string,
-  { maxRetries, freshOnly = false, hasFallback = false }: GdeltFetchOptions = {},
+  { maxRetries, freshOnly = false, hasFallback = false, deadline }: GdeltFetchOptions = {},
 ): Promise<T> {
   const startedAt = Date.now();
   const url = `${baseUrl}?${params.toString()}`;
@@ -264,8 +270,17 @@ export async function gdeltFetch<T>(
     return parseStored<T>(stored);
   }
 
-  const pacer = getGdeltPacer(baseUrl);
   const servable = servableEntry(cache, url, ctx, freshOnly);
+  if (deadline && startedAt >= deadline.atMs) {
+    ctx.signal.throwIfAborted();
+    if (servable) {
+      return serveStale<T>(servable, 'gdelt_unavailable', ctx, apiLabel, {
+        deadlineAtMs: deadline.atMs,
+      });
+    }
+    throw deadline.beforeDispatch();
+  }
+  const pacer = getGdeltPacer(baseUrl);
   if (servable || hasFallback) {
     const cooldownRemainingMs = pacer.cooldown.remainingMs;
     if (cooldownRemainingMs > 0) {
@@ -280,7 +295,7 @@ export async function gdeltFetch<T>(
       );
     }
   }
-  const budget: FallbackBudget | undefined =
+  const fallback =
     servable || hasFallback
       ? {
           at: startedAt + GDELT_FALLBACK_BUDGET_MS,
@@ -299,7 +314,7 @@ export async function gdeltFetch<T>(
       operation,
       apiLabel,
       maxRetries,
-      budget,
+      { startedAt, deadlineAtMs: deadline?.atMs, ...(fallback && { fallback }) },
     );
   } catch (error) {
     if (!(error instanceof McpError)) throw error;
@@ -393,7 +408,7 @@ async function joinSharedFetch<T>(
   operation: string,
   apiLabel: string,
   maxRetries: number | undefined,
-  budget: FallbackBudget | undefined,
+  budget: WaitBudget,
 ): Promise<T> {
   const key = `${maxRetries ?? 'ladder'} ${url}`;
   let shared = cache.inFlight.get(key);
@@ -430,7 +445,7 @@ async function joinSharedFetch<T>(
  * exactly as it did before fetches were shared. A fetch leaves `inFlight` as it settles, or
  * the moment its last caller leaves, so a later call never joins an abandoned one.
  *
- * A caller with a `budget` that still holds its fallback at `budget.at` leaves the same way,
+ * A caller reaching its deadline or still holding a fallback at its fallback budget leaves the same way,
  * rejecting with {@link fallbackBudgetElapsed}'s classified error instead of the fetch's.
  */
 function waitForSharedFetch(
@@ -439,16 +454,18 @@ function waitForSharedFetch(
   shared: GdeltSharedFetch,
   signal: AbortSignal,
   apiLabel: string,
-  budget: FallbackBudget | undefined,
+  { startedAt, deadlineAtMs, fallback }: WaitBudget,
 ): Promise<FetchedAnswer> {
   const release = () => {
     if (cache.inFlight.get(key) === shared) cache.inFlight.delete(key);
   };
   return new Promise((resolve, reject) => {
     let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const stopWaiting = () => {
       signal.removeEventListener('abort', onAbort);
       clearTimeout(budgetTimer);
+      clearTimeout(deadlineTimer);
     };
     /** Leave the fetch, aborting it with `reason` if no caller is left; true when none is. */
     const leave = (reason: unknown): boolean => {
@@ -471,17 +488,19 @@ function waitForSharedFetch(
       return;
     }
     signal.addEventListener('abort', onAbort, { once: true });
-    if (budget) {
+    const expire = (at: number) => {
+      const error = fallbackBudgetElapsed(apiLabel, shared.sent(), at - startedAt);
+      // Aborting the paced task with a RateLimited error would close the endpoint's cooldown.
+      leave(new Error('No caller is still waiting on this GDELT request.'));
+      reject(error);
+    };
+    if (deadlineAtMs !== undefined) {
+      deadlineTimer = setTimeout(() => expire(deadlineAtMs), deadlineAtMs - Date.now());
+    }
+    if (fallback && (deadlineAtMs === undefined || fallback.at < deadlineAtMs)) {
       budgetTimer = setTimeout(() => {
-        if (!budget.holds()) return;
-        const error = fallbackBudgetElapsed(apiLabel, shared.sent());
-        /**
-         * Not `error` itself: a fetch held behind the request gap rejects from inside its paced
-         * task with the abort reason, and a `RateLimited` one would close the endpoint's cooldown.
-         */
-        leave(new Error('No caller is still waiting on this GDELT request.'));
-        reject(error);
-      }, budget.at - Date.now());
+        if (fallback.holds()) expire(fallback.at);
+      }, fallback.at - Date.now());
     }
     shared.result.then(
       (answer) => {
@@ -499,14 +518,14 @@ function waitForSharedFetch(
 }
 
 /**
- * The failure a caller leaving at {@link GDELT_FALLBACK_BUDGET_MS} takes, classified as the
+ * The failure a caller leaving at its wait budget takes, classified as the
  * declared contract entry it stands for: `gdelt_unavailable` once a request went upstream and
  * GDELT has not answered it with data, `gdelt_rate_limited` while the request is still waiting
  * its turn under the pacer. Each carries the same public `data` as every other failure with
  * that reason.
  */
-function fallbackBudgetElapsed(apiLabel: string, sent: boolean): McpError {
-  const seconds = GDELT_FALLBACK_BUDGET_MS / 1000;
+function fallbackBudgetElapsed(apiLabel: string, sent: boolean, waitMs: number): McpError {
+  const seconds = waitMs / 1000;
   return sent
     ? serviceUnavailable(`${apiLabel} API did not answer within ${seconds}s.`, {
         ...GDELT_UNAVAILABLE_DATA,

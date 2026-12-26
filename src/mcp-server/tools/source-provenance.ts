@@ -7,6 +7,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { getServerConfig } from '@/config/server-config.js';
 import {
   DOC_ATTEMPT_OUTCOMES,
   DOC_MIN_WINDOW_MINUTES,
@@ -14,18 +15,28 @@ import {
   type DocAttempt,
   type DocCoverage,
   type DocSource,
-  type DocStoodInFor,
   type MirrorStandIn,
 } from '@/services/gdelt/types.js';
 import { escapeMarkdown } from './markdown-escape.js';
 import { renderStaleResponse, staleResponseSchema } from './stale-response.js';
+
+const mirrorEnabled = Boolean(getServerConfig().mirrorPath);
+
+/** Definitions load after setup validates the server configuration. */
+export function mirrorRoutingNote(articles = false): string {
+  if (!mirrorEnabled) return '';
+  const sort = articles ? ' Article search requires a date or tone sort for this route.' : '';
+  return ` For queries using only theme:, domain:, domainis:, sourcelang:, tone or toneabs, a ready GKG mirror answers first if both feeds cover the supplied recent window without gaps. A timespan may extend 45 minutes beyond the newest common slot.${sort} Check source for gkg_mirror or doc_api.`;
+}
 
 /** The `source` enrichment field each DOC tool declares. */
 export const sourceSchema = z
   .enum(DOC_SOURCES)
   .optional()
   .describe(
-    `Where this answer came from: doc_api, the GDELT DOC API, or gkg_mirror, the server's local mirror of GDELT's Global Knowledge Graph, which answers when the DOC API refuses the request or returns nothing, and in its place when the startDatetime/endDatetime window is under the ${DOC_MIN_WINDOW_MINUTES} minutes the DOC API accepts. Present on every answer while the server runs a mirror; absent otherwise.`,
+    mirrorEnabled
+      ? `Present on every answer while the server runs a mirror. The source is the GDELT DOC API (doc_api) or the local Global Knowledge Graph mirror (gkg_mirror). The mirror answers covered field filters first. It can also answer when DOC refuses or returns nothing, and in its place when the startDatetime/endDatetime window is under the ${DOC_MIN_WINDOW_MINUTES} minutes the DOC API accepts.`
+      : `Where this answer came from: doc_api, the GDELT DOC API, or gkg_mirror, the server's local mirror of GDELT's Global Knowledge Graph, which answers when the DOC API refuses the request or returns nothing, and in its place when the startDatetime/endDatetime window is under the ${DOC_MIN_WINDOW_MINUTES} minutes the DOC API accepts. Present on every answer while the server runs a mirror; absent otherwise.`,
   );
 
 /** The `attempts` enrichment field each DOC tool declares. */
@@ -48,7 +59,9 @@ export const attemptsSchema = z
   )
   .optional()
   .describe(
-    'Each source tried for this call, in order. Present only when the DOC API did not answer with data and the mirror was consulted.',
+    mirrorEnabled
+      ? 'Both source outcomes in order, present only when both were considered, including window_too_short.'
+      : 'Each source tried for this call, in order. Present only when the DOC API did not answer with data and the mirror was consulted.',
   );
 
 /** The `coverage` enrichment field each DOC tool declares. */
@@ -61,7 +74,9 @@ export const coverageSchema = z
     missingSlots: z
       .number()
       .describe(
-        '15-minute GKG slots inside the answered window that the mirror holds no data for.',
+        mirrorEnabled
+          ? '15-minute GKG slots in the answered window missing either feed. These slots are excluded from the results.'
+          : '15-minute GKG slots inside the answered window that the mirror holds no data for.',
       ),
   })
   .optional()
@@ -121,7 +136,8 @@ export const docProvenanceTrailer = {
 export const DOC_EMPTY_RETRY_NOTE =
   'GDELT also returns an empty answer when it is overloaded, so retry the same call later before treating the result as no coverage.';
 
-const STOOD_IN_FOR: Record<DocStoodInFor, string> = {
+const STOOD_IN_FOR: Record<MirrorStandIn['standsInFor'], string> = {
+  preferred: 'it covers the requested filters and recent window, so DOC was not asked',
   rate_limited: 'GDELT rate-limited the DOC API request',
   unavailable: 'the GDELT DOC API did not answer with data',
   empty: 'the GDELT DOC API returned no results, which GDELT also does under load',
@@ -135,12 +151,13 @@ const STOOD_IN_FOR: Record<DocStoodInFor, string> = {
 const MIRROR_DIVERGENCE = {
   keywords: {
     divergence:
-      "Keywords matched article titles and entity names, not article text (translated articles keep their source-language titles), and shares and counts are computed over mirrored articles, so they differ from DOC's.",
+      "Keywords matched article titles and entity names, not article text (translated articles keep their source-language titles), and shares and counts are computed over mirrored articles, so they can differ from DOC's.",
     noMatch:
       'Matching titles and entity names found nothing, which is not evidence that no coverage exists.',
   },
   none: {
-    divergence: "Shares and counts are computed over mirrored articles, so they differ from DOC's.",
+    divergence:
+      "Shares and counts are computed over mirrored articles, so they can differ from DOC's.",
     noMatch: 'The mirror matched nothing, which is not evidence that no coverage exists.',
   },
 };
@@ -155,6 +172,7 @@ export function mirrorAnswerNotice({
   matched,
   keywords,
   excludedWithoutCountry,
+  references,
 }: MirrorStandIn): string {
   const { divergence, noMatch } = MIRROR_DIVERGENCE[keywords === 'none' ? 'none' : 'keywords'];
   const sentences = [
@@ -162,6 +180,7 @@ export function mirrorAnswerNotice({
     divergence,
   ];
   if (matched === 0) sentences.push(noMatch);
+  if (matched && references) sentences.push('The mirror selects article references newest first.');
   if (keywords === 'required') sentences.push(MIRROR_THEME_ROUTE);
   if (excludedWithoutCountry) {
     const one = excludedWithoutCountry === 1;

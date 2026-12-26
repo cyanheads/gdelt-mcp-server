@@ -101,6 +101,34 @@ describe('src/index.ts DOC source router wiring', () => {
       vi.fn(async () => new Response(JSON.stringify({ articles: [ARTICLE] }), { status: 200 })),
     );
     const { options, router, pacer, cache } = await startEntry();
+    const docTools = options.tools?.filter((tool) => tool.description.includes('gkg_mirror'));
+    expect(docTools?.map((tool) => tool.name)).toEqual([
+      'gdelt_search_articles',
+      'gdelt_get_coverage_timeline',
+      'gdelt_get_tone_distribution',
+      'gdelt_get_coverage_breakdown',
+    ]);
+    for (const tool of docTools ?? []) {
+      for (const phrase of [
+        'theme:',
+        'domain:',
+        'domainis:',
+        'sourcelang:',
+        'tone or toneabs',
+        'recent window',
+        '45 minutes',
+        'source',
+      ]) {
+        expect(tool.description).toContain(phrase);
+      }
+      expect(tool.enrichment?.attempts).toMatchObject({
+        description: expect.stringContaining('both were considered'),
+      });
+      expect(tool.enrichment?.source).toMatchObject({
+        description: expect.stringContaining('Present on every answer'),
+      });
+    }
+    expect(docTools?.[0]?.description).toContain('date or tone sort');
     const mirror = fakeMirror();
 
     // Setup ran before the client was asked for, so a client that appears later is still seen.
@@ -139,6 +167,7 @@ describe('src/index.ts DOC source router wiring', () => {
       vi.fn(async () => new Response(JSON.stringify({ articles: [ARTICLE] }), { status: 200 })),
     );
     const { options, router } = await startEntry();
+    expect(options.tools?.some((tool) => tool.description.includes('gkg_mirror'))).toBe(false);
     mocks.getGkgMirrorClient.mockReturnValue(fakeMirror());
 
     try {

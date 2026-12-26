@@ -110,7 +110,9 @@ export type DocStoodInFor = Extract<
 
 /** A DOC tool call the local GKG mirror answered in DOC's place: the facts its notice discloses. */
 export type MirrorStandIn = {
-  standsInFor: DocStoodInFor;
+  standsInFor: DocStoodInFor | 'preferred';
+  /** A filter-only plan selects example articles by recency, without keyword relevance. */
+  references?: 'newest_first';
   /** Mirrored articles matching the query in the answered window; zero is an answer. */
   matched: number;
   /**
@@ -163,9 +165,7 @@ export type TvBreakdownRow = { label: string; value: number; station?: string };
 
 /** Denominator and units of the provider's TV ranking values. */
 export type TvBreakdownValueUnit =
-  | 'percent_station_airtime'
-  | 'percent_matching_clips'
-  | 'matching_clips';
+  'percent_station_airtime' | 'percent_matching_clips' | 'matching_clips';
 
 /** Normalized TV station for tool output. */
 export type TvStation = {

@@ -83,6 +83,9 @@ export const PARTIAL_COVERAGE: MirrorCoverage = {
   missingSlots: 2,
 };
 
+/** Both feeds cover the whole routed window. */
+export const FULL_COVERAGE: MirrorCoverage = { ...PARTIAL_COVERAGE, missingSlots: 0 };
+
 /** The trailer line {@link PARTIAL_COVERAGE} renders as. */
 export const PARTIAL_COVERAGE_LINE =
   '**Coverage:** the mirror answered 2026-10-31T00:00:00Z – 2026-11-01T00:00:00Z of the requested 2026-10-31T00:00:00Z – 2026-11-01T00:00:00Z; 2 15-minute slots missing inside the answered window.';
@@ -100,11 +103,11 @@ export const OVERLOAD_RETRY_SENTENCE =
 
 /** How a mirror answer to a query holding a keyword or phrase says its figures differ from DOC's. */
 export const MIRROR_DIVERGENCE_SENTENCE =
-  "Keywords matched article titles and entity names, not article text (translated articles keep their source-language titles), and shares and counts are computed over mirrored articles, so they differ from DOC's.";
+  "Keywords matched article titles and entity names, not article text (translated articles keep their source-language titles), and shares and counts are computed over mirrored articles, so they can differ from DOC's.";
 
 /** How a mirror answer to a query with no keyword or phrase says its figures differ from DOC's. */
 const MIRROR_FILTER_DIVERGENCE_SENTENCE =
-  "Shares and counts are computed over mirrored articles, so they differ from DOC's.";
+  "Shares and counts are computed over mirrored articles, so they can differ from DOC's.";
 
 /** A mirror answer's opening sentence, by what DOC did with the call. */
 export const MIRROR_STANDS_IN_FOR = {

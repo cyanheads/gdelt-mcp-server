@@ -22,6 +22,7 @@ import type { MirrorResult } from '@/services/gkg-mirror/types.js';
 import {
   attachMirror,
   DOC_429_DETAIL,
+  FULL_COVERAGE,
   MIRROR_DIVERGENCE_SENTENCE,
   MIRROR_KEYWORD_CASES,
   MIRROR_NO_MATCH_SENTENCE,
@@ -837,6 +838,34 @@ describe('gdelt_search_articles DOC source routing', () => {
   const notice = (result: { structuredContent?: unknown }) =>
     (result.structuredContent as { notice?: string }).notice;
 
+  it.each(['cold', 'warm'])(
+    'bypasses a %s DOC cache for covered filters on both surfaces',
+    async (cache) => {
+      const input = { ...INPUT, query: 'theme:MANMADE_DISASTER', sort: 'dateDesc' } as const;
+      const fetch = doc.answerDoc({ body: { articles: [DOC_ARTICLE] } });
+      if (cache === 'warm') {
+        const earlier = await runToolContract(gdeltSearchArticles, input);
+        expect(earlier.structuredContent).toBeDefined();
+        expect(fetch).toHaveBeenCalledOnce();
+        fetch.mockClear();
+      }
+      const mirror = attachMirror(mirrorAnswers(MIRROR_ARTLIST, 1, FULL_COVERAGE));
+      const result = await runToolContract(gdeltSearchArticles, input);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(mirror.execute).toHaveBeenCalledOnce();
+      expect(result.structuredContent).toMatchObject({ source: 'gkg_mirror' });
+      expect(result.structuredContent).not.toHaveProperty('attempts');
+      const text = contentText(result);
+      expect(text).toContain(SOURCE_LINE.gkg_mirror);
+      expect(text).not.toContain('**Attempts:**');
+      for (const surface of [text, notice(result)]) {
+        expect(surface).toContain('DOC was not asked');
+        expect(surface).toContain('Shares and counts are computed over mirrored articles');
+        expect(surface).not.toContain('selects article references newest first');
+      }
+    },
+  );
+
   it('with no mirror, adds no source field and renders as before', async () => {
     doc.answerDoc({ body: { articles: [DOC_ARTICLE] } });
 
@@ -1002,6 +1031,36 @@ describe('gdelt_search_articles DOC source routing', () => {
     },
   );
 
+  it('reports a primary store error and DOC refusal in order', async () => {
+    attachMirror(() => ({ outcome: 'store_error', detail: 'The GKG store failed.' }));
+    doc.answerDoc('refuse');
+    const result = await runToolContract(gdeltSearchArticles, {
+      ...INPUT,
+      query: 'theme:MANMADE_DISASTER',
+      sort: 'dateDesc',
+    });
+    const hint = `${RATE_LIMIT_HINT} The local GKG mirror is unavailable for now.`;
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: {
+        error: {
+          code: JsonRpcErrorCode.RateLimited,
+          data: {
+            reason: 'gdelt_rate_limited',
+            retryable: true,
+            attempts: [
+              { source: 'gkg_mirror', outcome: 'store_error', detail: 'The GKG store failed.' },
+              { source: 'doc_api', outcome: 'rate_limited', detail: DOC_429_DETAIL },
+            ],
+            recovery: { hint },
+          },
+        },
+      },
+    });
+    expect(contentText(result)).toContain('The GKG store failed.');
+    expect(contentText(result)).toContain(`Recovery: ${hint}`);
+  });
+
   it("rejects with DOC's code, reason, and both attempts when the mirror cannot answer", async () => {
     attachMirror(mirrorAnswers(MIRROR_ARTLIST, 1), MIRROR_NOT_READY);
     doc.answerDoc('refuse');
@@ -1143,6 +1202,22 @@ describe('gdelt_search_articles continuation through mirror slots', () => {
     expect(result.isError).toBeFalsy();
     return result.structuredContent as Page;
   };
+
+  it('routes a capped 30-minute filter locally and offers all three slots', async () => {
+    const fetch = doc.answerDoc('refuse');
+    const result = await runToolContract(gdeltSearchArticles, {
+      query: 'sourcelang:english',
+      startDatetime: day('120000'),
+      endDatetime: day('123000'),
+      sort: 'dateDesc',
+      maxRecords: 250,
+    });
+    expect(page(result).articles).toHaveLength(250);
+    expect(page(result).continuationWindows).toHaveLength(3);
+    expect(contentText(result)).toContain(SOURCE_LINE.gkg_mirror);
+    expect(contentText(result)).toContain(day('121500'));
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it('hands back one window per slot for a capped mirror answer, and each is answered', async () => {
     const fetch = doc.answerDoc('refuse');
