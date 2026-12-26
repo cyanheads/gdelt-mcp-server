@@ -505,8 +505,8 @@ describe('escapeMarkdown with bare URLs', () => {
     });
   }
 
-  it(`displays ${GENERATED} generated URL values as written in every slot (seed ${SEED})`, () => {
-    const values = generateValues(SEED, GENERATED);
+  const values = generateValues(SEED, GENERATED);
+  it(`exercises both escaped and linked URLs in the generated corpus (seed ${SEED})`, () => {
     expect(new Set(values).size).toBeGreaterThan(GENERATED * 0.95);
     /**
      * Both sides are reached: runs whose triggers are escaped (`/`, `.`, and `@` are escaped
@@ -525,11 +525,15 @@ describe('escapeMarkdown with bare URLs', () => {
     expect(rendered.filter((html) => html.includes('<a href="mailto:')).length).toBeGreaterThan(
       GENERATED / 50,
     );
-    const failures = values.flatMap((value) =>
-      SLOTS.flatMap(([, render]) => renderingFailures(...render(value))),
-    );
-    expect(failures).toEqual([]);
   }, 30_000);
+
+  it.each(SLOTS)(
+    `displays ${GENERATED} generated URL values as written in %s (seed ${SEED})`,
+    (_slot, render) => {
+      expect(values.flatMap((value) => renderingFailures(...render(value)))).toEqual([]);
+    },
+    30_000,
+  );
 
   /** Each autolink trigger is held at most once and written at most once, so cost stays linear. */
   it('stays linear on URL-shaped worst cases', () => {
