@@ -118,9 +118,7 @@ function isSourceFilter({ word }: ElementToken): boolean {
  * filter more likely scopes the query (`prix or sourcelang:french`) than widens it.
  */
 export type OrGrouping =
-  | { kind: 'none' }
-  | { kind: 'grouped'; query: string }
-  | { kind: 'ambiguous' };
+  { kind: 'none' } | { kind: 'grouped'; query: string } | { kind: 'ambiguous' };
 
 /**
  * A top-level piece of a query: an element, or a parenthesized clause, with its members when it is

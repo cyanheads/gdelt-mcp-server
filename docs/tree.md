@@ -1,6 +1,6 @@
 # gdelt-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 14:07:41
+Generated on: 2026-12-26 14:43:27
 
 ```text
 gdelt-mcp-server/
@@ -335,6 +335,7 @@ gdelt-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 

@@ -35,8 +35,7 @@ export type GkgMirrorWorkerOp = GkgMirrorWorkerRequest['op'];
  * (an operator's `mirror:init` or `mirror:refresh`) holds the store's sync lease.
  */
 export type GkgMirrorRefreshOutcome =
-  | { ran: true; result: SyncResult }
-  | { ran: false; reason: 'not_ready' | 'sync_locked' };
+  { ran: true; result: SyncResult } | { ran: false; reason: 'not_ready' | 'sync_locked' };
 
 /** Reply value per operation. */
 export type GkgMirrorWorkerReplies = {

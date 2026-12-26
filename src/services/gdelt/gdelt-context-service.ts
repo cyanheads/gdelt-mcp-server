@@ -26,8 +26,7 @@ export type ContextSort = keyof typeof SORT_PARAM;
 
 /** The window a Context request covers: a relative timespan, or both boundaries (YYYYMMDDHHMMSS). */
 export type ContextRequestWindow =
-  | { timespan: string }
-  | { startDatetime: string; endDatetime: string };
+  { timespan: string } | { startDatetime: string; endDatetime: string };
 
 export type ContextSearchParams = {
   query: string;

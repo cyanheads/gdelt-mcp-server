@@ -102,8 +102,7 @@ export type StubResponse =
   | 'hang';
 
 export type StubEvent =
-  | { kind: 'request'; url: string; userAgent: string | null }
-  | { kind: 'pause'; ms: number };
+  { kind: 'request'; url: string; userAgent: string | null } | { kind: 'pause'; ms: number };
 
 /** A transport over `routes` (mutable between runs) that records requests and pauses in order. */
 export function stubFeedTransport(routes: Record<string, StubResponse>): {

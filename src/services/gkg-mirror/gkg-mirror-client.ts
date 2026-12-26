@@ -378,11 +378,7 @@ export async function initGkgMirrorClient(
 
 /** Why the store at `GDELT_MIRROR_PATH` would not open. */
 type StoreFailure =
-  | 'permission_denied'
-  | 'cannot_create'
-  | 'not_a_database'
-  | 'is_a_directory'
-  | 'unavailable';
+  'permission_denied' | 'cannot_create' | 'not_a_database' | 'is_a_directory' | 'unavailable';
 
 /**
  * The startup error for a store that would not open: the configured path, why (from the driver's
