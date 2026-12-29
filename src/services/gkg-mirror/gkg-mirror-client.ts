@@ -57,7 +57,7 @@ type RequestFields<Op extends GkgMirrorWorkerOp> = Omit<
 type StartOptions = {
   /** The entry to spawn; tests pass one with a stub network. */
   workerUrl?: URL;
-  /** Called when the open begins upgrading a populated store. */
+  /** Called when the open begins upgrading a populated store, or waits on another process doing so. */
   onUpgrade?: () => void;
   /** Stops the worker and rejects with the signal's reason. A stopped upgrade rolls back. */
   signal?: AbortSignal;

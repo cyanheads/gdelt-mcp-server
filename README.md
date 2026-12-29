@@ -439,7 +439,7 @@ docker run -d --name gdelt -p 3010:3010 \
 docker exec gdelt bun run mirror:init
 ```
 
-**Upgrading a mirror.** Stop processes writing to the store with an older version first. The first open upgrades existing article hosts and builds the theme index in place. It preserves the slot ledger and country assignments, so no new download is required. The server starts at once and works as if no mirror were configured until the upgrade finishes, which can take minutes on a store of several gigabytes. An interrupted upgrade rolls back and begins again on the next start. An older version still opens an upgraded store but writes article hosts the old way, so after a rollback `domain:` filters can miss those articles until they leave the window.
+**Upgrading a mirror.** Stop processes writing to the store with an older version first. The first open upgrades existing article hosts and builds the theme index in place. It preserves the slot ledger and country assignments, so no new download is required. The server starts at once and works as if no mirror were configured until the upgrade finishes, which can take minutes on a store of several gigabytes. A second server on the same store waits for that upgrade in the same way. An interrupted upgrade rolls back and begins again on the next start. An older version still opens an upgraded store but writes article hosts the old way, so after a rollback `domain:` filters can miss those articles until they leave the window.
 
 `bun run mirror:verify` (or `docker exec gdelt bun run mirror:verify`) reports the SQLite integrity check, sync status, row count, and each feed's covered slots and gaps. It opens the store for writing and applies pending upgrades.
 

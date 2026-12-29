@@ -63,6 +63,7 @@ type GkgMirrorLogLevel = 'debug' | 'info' | 'notice' | 'warning' | 'error';
 
 /** Worker → main thread. Only an upgrade notice may precede `ready` or `start_failed`. */
 export type GkgMirrorWorkerMessage =
+  /** This open began upgrading a populated store, or waits for another process that is. */
   | { type: 'upgrading' }
   | { type: 'ready' }
   | { type: 'start_failed'; error: SerializedError }
@@ -77,7 +78,8 @@ const STORE_ERROR_DETAIL = 'The local GKG mirror store failed while answering.';
 /**
  * Serve the mirror on `port` until a `close` request. When the store cannot be opened (the
  * framework's `ConfigurationError` when Node has no `better-sqlite3`, a `DatabaseError`
- * otherwise), posts `start_failed` with that error and returns.
+ * otherwise), posts `start_failed` with that error and returns. A store another process holds
+ * locked is opened again until it is free: only the one-time upgrade takes that lock on open.
  */
 export async function serveGkgMirrorWorker(
   port: MessagePort,
@@ -94,12 +96,19 @@ export async function serveGkgMirrorWorker(
   });
 
   let db: SqliteHandle;
-  try {
-    db = await mirror.raw();
-  } catch (error) {
-    post({ type: 'start_failed', error: serializeError(error) });
-    port.close();
-    return;
+  for (;;) {
+    try {
+      db = await mirror.raw();
+      break;
+    } catch (error) {
+      if (!isLocked(error)) {
+        post({ type: 'start_failed', error: serializeError(error) });
+        port.close();
+        return;
+      }
+      // The failed open already waited out SQLite's five-second busy timeout.
+      post({ type: 'upgrading' });
+    }
   }
 
   let refresh: { abort: AbortController; done: Promise<SyncResult> } | undefined;
@@ -170,6 +179,15 @@ export async function serveGkgMirrorWorker(
   });
 
   post({ type: 'ready' });
+}
+
+/** The open gave up on a lock another connection holds. */
+function isLocked(error: unknown): boolean {
+  for (let at = error; at instanceof Error; at = at.cause) {
+    const { code } = at as { code?: unknown };
+    if (typeof code === 'string' && code.startsWith('SQLITE_BUSY')) return true;
+  }
+  return false;
 }
 
 /** Sync-run logs travel to the main thread, whose logger has sinks; this thread's has none. */
