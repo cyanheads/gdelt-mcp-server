@@ -1,7 +1,7 @@
 {
   "name": "gdelt-mcp-server",
   "version": "0.10.4",
-  "description": "Search and analyze global news coverage and US TV transcripts via the GDELT Project APIs.",
+  "description": "Search GDELT news coverage, reported events by location and US TV transcripts.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -14,8 +14,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "gdelt-mcp-server",
-    "shortDescription": "Search and analyze global news coverage and US TV transcripts via the GDELT Project APIs.",
-    "longDescription": "Access the GDELT Project's real-time global news and TV transcript APIs. Search the last 3 months of news coverage in 65+ languages, retrieve coverage timelines and tone distributions, analyze geographic/language breakdowns (most of these modes also answer explicit windows older than 3 months), find GKG theme identifiers for theme: queries, read the matching sentences of the last 72 hours of English-language coverage, and search historical TV news transcripts with coverage dates varying by station.",
+    "shortDescription": "Search GDELT news coverage, reported events by location and US TV transcripts.",
+    "longDescription": "Search GDELT event reports by action location, actor and CAMEO category. Compare news coverage in 65+ languages by outlet country or language, find GKG theme identifiers and follow links from coverage timelines. Article search covers three months. Explicit dates reach older windows on all four timeline modes, tone distributions and breakdowns. Sentence search covers the last 72 hours of English news. TV transcript tools depend on GDELT’s TV API and station monitoring dates.",
     "developerName": "cyanheads",
     "category": "data",
     "capabilities": ["Read"],

@@ -2,15 +2,16 @@
 
 ## Scope
 
-Expose the GDELT DOC, Context, and TV APIs as read-only search and analysis tools. DOC article search and relative `timespan` windows cover the rolling last three months of global news. Explicit `startDatetime`/`endDatetime` windows reach older coverage only in the modes GDELT has answered for such windows: the `volume` and `tone` timelines, the language and country breakdowns, and the tone distribution. `volume_raw` and `volume_with_articles` keep the three-month limit. The Context API answers sentence-level search over the last 72 hours of English-language coverage only. TV covers monitored television captions, with date ranges that vary by station. Historical television is a separate corpus, not a substitute for historical global newspapers.
+Expose the GDELT DOC, Context and TV APIs and GDELT 2.0 event files as read-only tools. DOC article search and relative `timespan` windows cover the rolling last three months of global news. Explicit `startDatetime`/`endDatetime` windows reach older coverage in all four timeline modes, language and country breakdowns, and the tone distribution. The Context API answers sentence-level search over the last 72 hours of English-language coverage only. TV covers monitored television captions, with date ranges that vary by station. Historical television is a separate corpus, not a substitute for historical global newspapers.
 
-No API key is required. DOC, Context, and TV share one request slot and a response cache, each API behind its own rate-limit cooldown. Theme lookup uses a separate host. An optional local GKG mirror answers covered field filters directly, handles explicit windows too short for DOC and provides fallback when DOC cannot answer. Tools return the same data through structuredContent and rendered content.
+No API key is required. DOC, Context, and TV share one request slot and a response cache, each API behind its own rate-limit cooldown. Theme lookup and event files use a separate host. An optional local GKG mirror answers covered field filters directly, handles explicit windows too short for DOC and provides fallback when DOC cannot answer. Tools return the same data through structuredContent and rendered content.
 
 ## MCP Surface
 
 | Tool | Purpose | Chaining contract |
 |:-----|:--------|:------------------|
 | `gdelt_search_articles` | Recent-news links and sparse metadata | Inspect source URLs for full text; follow provider-cap continuation notices |
+| `gdelt_search_events` | Reported actions by location, actor and CAMEO category | Check each feed’s coverage and the location precision, page the two rankings together, then request the remaining dates |
 | `gdelt_search_sentences` | Matching sentences with surrounding text, one per article, over the last 72 hours | Read the sentences before assigning a cause to a spike; follow `continuationWindow` for further matches and de-duplicate by `url` |
 | `gdelt_get_coverage_timeline` | Normalized volume, raw matching-article counts, volume with references, or average tone over time | Use returned dates to expand supplied references with `points` |
 | `gdelt_get_tone_distribution` | Tone-bin article counts and representative links | Use returned bins to expand supplied references |
@@ -32,13 +33,14 @@ Every tool declares read-only and open-world annotations. No task prompts or dom
 | `GdeltContextService` | `/api/v2/context/context` | Sentence matches over the last 72 hours; never answered from the mirror |
 | `GdeltTvService` | `/api/v2/tv/tv` | TV timelines, clips, vocabulary, rankings, station metadata and ID resolution |
 | `GdeltThemeService` | `data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT` | Process-cached theme index and identifier search |
+| `EventService` | `data.gdeltproject.org/gdeltv2/` original and translated event exports | Scan quarter-hour files, cache validated archives and track per-feed coverage |
 | `GdeltResponseCache` | none (process memory) | Stored DOC, Context, and TV answers and the fetches in flight, behind `gdeltFetch` |
 | DOC source router | none | Chooses the mirror or DOC from the compiled query, sort and coverage, then records the source and any fallback |
 | `GkgMirrorClient` | `data.gdeltproject.org/gdeltv2` GKG files | Optional: worker thread that owns the mirror store, answers compiled DOC requests, and runs refreshes |
 
 DOC, Context, and TV requests share one request slot, and the minimum gap after each response applies across all three. The gap starts after the previous response completes, not when it starts. Each API (DOC, TV with its station catalog, Context) has its own rate-limit cooldown in front of the slot: a rate limit closes only the cooldown of the API that returned it, starting at 5 s and doubling to 60 s on that API's consecutive rate limits, and that API's own success resets it. A call waits out its cooldown without holding the slot, the slot takes the APIs in turn, and the cooldown is checked again when the request would go out. The queue allowance (90 s) covers the cooldown wait and the slot wait together; a request that cannot start within it is shed before network I/O. Theme lookup bypasses this pacer because it uses a different host.
 
-Request attempts have a timeout; the whole call, including retries, has a deadline of twice the configured attempt timeout. Caller cancellation propagates unchanged. Rate-limit responses fail fast within the retry loop, including recognized HTTP-200 HTML/text rate-limit bodies; the public `gdelt_rate_limited` error is retryable after that processing. It carries backoff guidance rather than promising recovery after five seconds. Transient upstream failures that exhaust retries become retryable `gdelt_unavailable`; caller input errors and non-retryable upstream failures retain their classification. Error text and recovery hints use the framework's rendering boundary.
+DOC, Context and TV request attempts have a timeout; the whole call, including retries, has a deadline of twice the configured attempt timeout. Caller cancellation propagates unchanged. Rate-limit responses fail fast within the retry loop, including recognized HTTP-200 HTML/text rate-limit bodies; the public `gdelt_rate_limited` error is retryable after that processing. It carries backoff guidance rather than promising recovery after five seconds. Transient upstream failures that exhaust retries become retryable `gdelt_unavailable`; caller input errors and non-retryable upstream failures retain their classification. Error text and recovery hints use the framework's rendering boundary.
 
 ### Response cache and stale serve
 
@@ -57,8 +59,8 @@ Request attempts have a timeout; the whole call, including retries, has a deadli
 | Variable | Default | Meaning |
 |:---------|:--------|:--------|
 | `GDELT_BASE_URL` | `https://api.gdeltproject.org/api/v2` | DOC, Context, and TV API root |
-| `GDELT_REQUEST_DELAY_MS` | `5300` | Minimum milliseconds after a response before the next request |
-| `GDELT_REQUEST_TIMEOUT_MS` | `60000` | Per-attempt timeout; total call deadline is twice this |
+| `GDELT_REQUEST_DELAY_MS` | `5300` | Minimum gap between DOC, Context and TV requests in milliseconds |
+| `GDELT_REQUEST_TIMEOUT_MS` | `60000` | Per-attempt timeout in milliseconds. DOC, Context and TV retries share twice this budget. Event attempts have a five-second ceiling. |
 | `GDELT_CLAMP_LIMITS` | `true` | Clamp oversized count inputs; false restores strict served maxima |
 | `GDELT_MIRROR_PATH` | unset | SQLite file of the local GKG mirror; unset leaves the mirror off |
 | `GDELT_MIRROR_WINDOW_DAYS` | `7` | Days of 15-minute GKG slots the mirror keeps, 1–90, ending at the newest published slot |
@@ -73,6 +75,7 @@ Aggregate results page whole units by `offset` and `limit`, with `nextOffset` wh
 
 | Output | Page unit | Default | Cap |
 |:-------|:----------|--------:|----:|
+| Event search | Event and place, one page of each | 10 | 100 |
 | DOC timeline | Timestep | 10 | 400 |
 | Tone distribution | Histogram bin | 10 | 400 |
 | DOC source breakdown | Complete series | 10 | 75 |
@@ -83,7 +86,17 @@ Aggregate results page whole units by `offset` and `limit`, with `nextOffset` wh
 
 When clamping is enabled, count schemas advertise a minimum and default without an artificial multiple-of-cap headroom maximum. A count beyond its cap runs at the cap and produces one `limitClamp` disclosure, log record, and counter increment. At or below the cap none is emitted. Strict deployments reject counts over the cap. Station arrays are selectors, not counts: every supplied ID is forwarded, with no ten-station cap or silent subset.
 
-Pagination re-reads an upstream query rather than following a provider snapshot cursor. Within the response cache's freshness window every page comes from one stored answer, so pages of a query agree; past it the query is fetched again, and changing upstream data can change subsequent pages. Keep query inputs fixed while paging.
+Pagination re-reads an upstream query rather than following a provider snapshot cursor. For a cached DOC, Context or TV request within its freshness window, every page comes from one stored answer, so pages of a query agree; past it the query is fetched again, and changing upstream data can change subsequent pages. Keep query inputs fixed while paging.
+
+### Event reports
+
+Read [GDELT 2.0 event files](https://data.gdeltproject.org/documentation/GDELT-Event_Codebook-V2.0.pdf) directly. The daily alternative misses translated reporting. Each quarter-hour has two independent feeds. The server tracks their publication cutoffs separately, caches validated compressed exports and bounds simultaneous scans and downloads. Filter by `ActionGeo_CountryCode` because a publisher or actor may be based far from the action. Resolve names and codes to FIPS without guessing at ISO, and return the code and name of every country searched, since `CN` (Comoros) and `KR` (Kiribati) would otherwise read as confident zeros for China and South Korea. A name GDELT splits across codes searches all of them (`Congo`, `Palestine`, `Serbia`). The notice covers reports GDELT files under another country's code: most Gaza reports sit under Israel, and reports naming only "Congo" sit under `CF`. Match either actor name and the reported place name by case-insensitive substring. Preserve leading zeros on CAMEO roots to distinguish them from the four classes.
+
+Dates select UTC addition days, inclusive. The event date may be earlier. A call reads up to seven days, starting at the requested start, and hands back any `remainingRange`. Report gaps by feed and reason. Count each day over readable files only, mark incomplete counts and leave unread days null. When neither feed supplies any usable file, return `events_unavailable`. A zero requires a successful read.
+
+Two concurrent event scans share a 96 MiB cache of validated compressed exports. The 40-second scan deadline leaves time to rank matches and hydrate a page inside the 55-second service budget. A search that still overruns fails with the retryable `events_timeout`. An additional simultaneous scan gets `events_busy`.
+
+Rank events by initial mentions, then ID. Aggregate places by country and feature ID where available so variant labels such as Gedaref and Al-Qadarif count together. Fall back to the available geography when the ID is absent. Return each event's own label and precision. Day counts and totals precede paging. Follow `nextOffset` while either ranking has more, then restart at offset zero for the next dates. Recovered files and new updates can change ranks.
 
 ### Article and clip lists
 
@@ -112,6 +125,8 @@ Reference previews contain the first three links GDELT supplied per timestep or 
 
 Timeline `totalCount`, resolution, series `pointCount` and peak cover the full upstream result, not the returned page. DOC resolution comes from `query_details.date_resolution` when recognized, otherwise from the spacing of the returned timesteps. Mirror answers report the width of the grid chosen for the requested span, including empty and single-point answers. `pointCount` counts the points GDELT returned, which is fewer than the window's timesteps when GDELT left some out. Tone `totalCount` sums article counts across all bins; its summary also covers the whole histogram. Page notices identify which units were returned.
 
+DOC tone uses zero for both no matching coverage and a neutral average. Count exact zeros before selecting or paging unsmoothed points, preserving the values. For smoothed points warn about empty steps in the average. Mirror tone omits buckets with no toned match. Histogram bins on the mirror use the floor for both counts and references, so −2.1 belongs in −3. Raw tone averages and sorting keep the original score.
+
 `missingTimesteps` counts the timesteps missing between the first and last timestep returned, one resolution step apart, with a notice naming every missing run; GDELT answers a timestep without matching coverage with 0, so a left-out one is a gap in its data and the notice says so. It is computed over the whole answer (the union of every series' dates) before paging, `points`, `series` selection, or `includePoints`, so every page reports the same figure, and a stale-served answer is checked like a live one. Every timeline mode is checked: measured live, the tone timeline of a query and window carries the same timesteps as its volume timeline (159 of 169 hourly steps, 0 where no article matched). It is never reported for an answer from the mirror, which builds its own steps, or when no resolution is known. A resolution names the step without showing the answer takes it: an inferred one is only the nearest DOC uses to the smallest interval (dates a week apart infer `day`), and a reported one is DOC's label, not its spacing. So a count is reported only when two returned timesteps sit exactly one step apart; a false "gap in GDELT's data" costs a caller more than a missed one.
 
 ### Source breakdowns
@@ -119,6 +134,8 @@ Timeline `totalCount`, resolution, series `pointCount` and peak cover the full u
 The overview ranks every country/language series by the sum of values, pages them by count, and lists the exact labels of ranked series not on the page in `otherSeriesLabels`. Selecting labels returns only those complete series under `selectedSeries`, paged by count; a label that several series share selects all of them. Unknown labels fail with `unknown_series`. Every returned series carries `sum` (its ranking key), `pointCount`, and `peak` over its whole series, on every page; `includePoints: false` leaves `data` out of each returned series without changing ranking, paging, or any other field. The breakdown reports `dateResolution` and `missingTimesteps` as the timeline does, counted over every series of the whole answer, so every page, selection, and `includePoints` setting reports the same figure.
 
 Each point is the topic's share of that source's media output. Values from different sources do not add into a global share, and the sum used to rank one series is not an absolute article count. `sourcecountry` describes outlet origin, not event location. Preserve provider labels exactly. Each series carries `operator` (`sourcecountry:<FIPS>`, FIPS rather than ISO, or `sourcelang:<name>`), looked up in GDELT's own country and language code tables from the label's name and never inferred from its spelling; a name that maps to no code or to several has none.
+
+Each DOC notice names recognized two-letter FIPS filters, including exclusions. When the DOC lookup and mirror mapping disagree, a DOC answer flags the ambiguity. A mirror answer names the country used locally.
 
 ### TV timelines, rankings, and context
 
@@ -146,11 +163,13 @@ The same catalog load keeps each station's monitoring start and end dates. When 
 
 ### OR outside parentheses
 
-GDELT joins elements with OR only inside parentheses and reads `or` in any case: DOC, Context, and TV reject a bare one between two elements, and the mirror's compiler refuses a capitalized one. The nine query tools read the query's top level before any request. A query that is nothing but elements and OR groups joined by OR has one reading, so it is sent as one flat group (`(flu OR cold) OR rsv` as `(flu OR cold OR rsv)`); the grouped query is what `effectiveQuery`, the notices, and the response cache carry. Any other query with OR outside parentheses fails `invalid_query`, since `climate OR energy sourcelang:english` could filter one term or both. So does a chain joining a source filter (`domain:`, `domainis:`, `sourcelang:`, `sourcecountry:`, `station:`, `network:`, `show:`, `market:`) with any other element, where the filter more likely scopes the query (`prix or sourcelang:french`) than widens it, and one that splits a phrase in typographic quotation marks (`“life or death”`). OR inside a quoted phrase or an operator value is text, and a lowercase `or` at either end stays a word unless a TV tool appends station IDs after it. With those IDs, a trailing bare `or` would join the station clause and is refused before the request. Inside parentheses the mirror's compiler takes the separator in any case.
+Normalize paired typographic double quotes and word apostrophes outside straight-quoted phrases before parsing OR on all nine query tools. This keeps `“life or death”` one phrase. Unpaired double marks stay in the input.
+
+GDELT joins elements with OR only inside parentheses and reads `or` in any case: DOC, Context, and TV reject a bare one between two elements, and the mirror's compiler refuses a capitalized one. The nine query tools read the query's top level before any request. A query that is nothing but elements and OR groups joined by OR has one reading, so it is sent as one flat group (`(flu OR cold) OR rsv` as `(flu OR cold OR rsv)`); the grouped query is what `effectiveQuery`, the notices, and the response cache carry. Any other query with OR outside parentheses fails `invalid_query`, since `climate OR energy sourcelang:english` could filter one term or both. So does a chain joining a source filter (`domain:`, `domainis:`, `sourcelang:`, `sourcecountry:`, `station:`, `network:`, `show:`, `market:`) with any other element, where the filter more likely scopes the query (`prix or sourcelang:french`) than widens it. OR inside a quoted phrase or an operator value is text, and a lowercase `or` at either end stays a word unless a TV tool appends station IDs after it. With those IDs, a trailing bare `or` would join the station clause and is refused before the request. Inside parentheses the mirror's compiler takes the separator in any case.
 
 ### Dates and smoothing
 
-Explicit dates are paired real UTC calendar timestamps in YYYYMMDDHHMMSS form, with start earlier than end. A complete explicit pair takes precedence over timespan. DOC explicit dates pass to GDELT unchanged, with no age check, unless the window is under 30 minutes (below; the TV and Context requests are described with their tools); which modes answer a window older than three months is stated in Scope. Relative windows the server resolves itself (for out-of-window filtering, continuation windows, and notices) step back in UTC, as GDELT reads `timespan`, so hours, days, and weeks are exact multiples of an hour whatever the host's time zone. Relative parsing handles short and documented long units, weeks, case, and outer whitespace. DOC rejects a recognized relative `timespan` under 15 minutes. TV accepts a leading plus and whitespace before the unit when resolving a positive whole-number span, and sends its original spelling. Zero or negative whole-number amounts with recognized units fail before the TV request. Other numeric-unit syntax goes to GDELT, where a date rejection receives a specific hint.
+The framework treats empty optional `startDatetime` and `endDatetime` fields as absent before the handler checks the pair. Explicit timestamps are paired real UTC calendar timestamps in YYYYMMDDHHMMSS form, with start earlier than end. A complete explicit pair takes precedence over timespan. DOC explicit dates pass to GDELT unchanged, with no age check, unless the window is under 30 minutes (below; the TV and Context requests are described with their tools); which modes answer a window older than three months is stated in Scope. Relative windows the server resolves itself (for out-of-window filtering, continuation windows, and notices) step back in UTC, as GDELT reads `timespan`, so hours, days, and weeks are exact multiples of an hour whatever the host's time zone. Relative parsing handles short and documented long units, weeks, case, and outer whitespace. DOC rejects a recognized relative `timespan` under 15 minutes. TV accepts a leading plus and whitespace before the unit when resolving a positive whole-number span, and sends its original spelling. Zero or negative whole-number amounts with recognized units fail before the TV request. Other numeric-unit syntax goes to GDELT, where a date rejection receives a specific hint.
 
 DOC and TV apply one shape check to a relative `timespan`: a number followed by its unit, with a blank value counted as unset. DOC admits a bare number, as GDELT DOC's answer to one is unmeasured, and TV refuses it. A blank `query` is refused at the schema on every query tool. Both refusals happen before any request. The DOC "too short" hint names both minimums (15 minutes for a timespan, 30 for an explicit window), though the tools never send DOC an explicit window under 30 minutes. Article search reaches back three months, so a longer `timespan` goes upstream as given, runs on three months, and says so in `windowClamp`; the analytics modes are not clamped.
 
@@ -164,13 +183,15 @@ Timeline and breakdown smoothing accepts 0–30 timesteps and is sent as TIMELIN
 
 ### Theme lookup
 
-Theme discovery searches identifiers, because the lookup provides no natural-language labels. Matching uses token prefixes, allows adjacent tokens to join, and makes one disclosed singular retry only when plural words return no matches. Exact identifiers rank first, followed by listed count and identifier. The listed count is an undocumented static lookup figure, never a live article total.
+Theme discovery searches identifiers, because the lookup provides no natural-language labels. Fold accents with NFKD and remove combining marks before splitting words or ranking exact IDs. Matching uses token prefixes, allows adjacent tokens to join, and makes one disclosed singular retry only when plural words return no matches. Exact identifiers rank first, followed by listed count and identifier. The listed count is an undocumented static lookup figure, never a live article total.
 
 The parsed lookup is cached once per process, with concurrent initial callers sharing one load; a failed load is not cached. A load failure is retryable gdelt_unavailable rather than a successful empty taxonomy result. Not bundling a snapshot avoids growing every installation for a tool that may never be called.
 
+The four DOC tools consult the lookup only on an empty result with an included `theme:` filter. Use the mirror match count, since an empty page or a zero-filled grid alone cannot establish whether the query matched. Suggest up to three listed alternatives per unknown ID, promoting underscore variants. The lookup gets at most three seconds, and its failure preserves the main answer. Cancellation propagates.
+
 ## GKG mirror
 
-GDELT's DOC API sometimes refuses requests for long stretches and answers `{}` while shedding load. The mirror is a local copy of the Global Knowledge Graph that GDELT publishes as static files, which the four DOC tools can fall back to. It is off unless `GDELT_MIRROR_PATH` is set, and it never serves the sentence, TV, or theme tools.
+GDELT's DOC API sometimes refuses requests for long stretches and answers `{}` while shedding load. The mirror is a local copy of the Global Knowledge Graph that GDELT publishes as static files, which the four DOC tools can fall back to. It is off unless `GDELT_MIRROR_PATH` is set, and it never serves the event, sentence, TV or theme tools.
 
 ### Services
 
@@ -185,6 +206,8 @@ GDELT's DOC API sometimes refuses requests for long stretches and answers `{}` w
 
 Only slots ingested in both feeds are answered for. Rows are keyed by URL and carry the 15-minute slot as `date`. Init and refresh are the same walk over slots missing from the ledger, so an interrupted run of either resumes where it stopped. `mirror:init`, `mirror:refresh`, and `mirror:verify` run out-of-band; the server never initializes the store. On HTTP transport the server schedules a refresh every 15 minutes from startup, and a run before an init has completed does nothing; on stdio the operator schedules `mirror:refresh`. The framework's sync lease lets one process sync a store at a time: a scheduled tick that finds the store held (`sync_locked`) is skipped and logged, not failed, and the next tick catches up from the ledger.
 
+The mirror stores the lowercased article hostname without a port or leading `www.` and uses the GKG common name for source-country lookup. The store upgrade corrects existing domain keys from their URLs and retains the original country assignments and slot ledger. The upgrade of a populated store is one transaction over every row, so it runs without a deadline, behind startup: the server serves without the mirror, activates it and schedules its refresh when the upgrade ends, and logs a failure without stopping. A fixed limit would roll the work back on every start of a store too large to finish within it. Normal startup and individual queries keep their 30-second limits.
+
 ### Routing rule
 
 An explicit window under 30 minutes takes precedence. The mirror answers it whenever it can, a match or none, with `attempts` reading DOC's `window_too_short` and then the mirror's outcome. Otherwise the call fails `invalid_date_range`. DOC is never asked for this window.
@@ -193,7 +216,7 @@ An explicit window under 30 minutes takes precedence. The mirror answers it when
 
 Require a supplied window starting at or after the oldest common slot, at least one common slot, and no gaps in either feed. Explicit dates win over `timespan` and must end within coverage. A relative end can exceed the newest common slot by up to 45 minutes so that a query ending now can use recent publications. The response reports the clipped end in `coverage`. Recheck the worker's answer because the ledger can change after the initial status read.
 
-A direct answer, including zero matches, bypasses DOC's cache and pacer. Filter-only timeline and tone-bin references use newest-first order. The full-text index splits hyphenated theme IDs into tokens, so the mirror checks each candidate against the original space-delimited IDs before applying exclusions or combining alternatives.
+A direct answer, including zero matches, bypasses DOC's cache and pacer. Filter-only timeline and tone-bin references use newest-first order. FTS splits hyphenated IDs. A partial index covers the rows containing hyphens, so ordinary theme counts can use covering scans and still exclude fragment-only hits. A hyphenated query checks exact membership in that subset. This preserves keyword tokenization and keeps hyphens distinct from underscores.
 
 If the mirror loses coverage or fails, try DOC with its normal cache and the time remaining from the 55-second routing deadline. Record both outcomes in order and preserve DOC's error code and reason on refusal. If no time remains and no cached answer is usable, return `gdelt_unavailable` with only the mirror attempt. Never retry the mirror on this path.
 
@@ -210,7 +233,7 @@ If the mirror loses coverage or fails, try DOC with its normal cache and the tim
 
 Neither `invalid_query` nor caller cancellation triggers fallback. A stored answer served stale counts as DOC's answer. A fallback mirror query gets up to 30 seconds within the 55-second routing deadline. Crossing either limit gives `store_error`.
 
-Mirror-computed shares, tone means and smoothed values carry four decimals. Upstream DOC and TV values retain their precision. The mirror notice identifies the source of the counts and shares, and warns that zero matches cannot establish absence. When the plan contains a keyword or phrase the notice explains title and entity matching. It suggests `theme:` for translated coverage only when the query requires a keyword or phrase, including an OR group made entirely of those terms. An excluded keyword or one joined to a filter by OR does not require a keyword match. Country breakdowns also count omitted matches from outlets with unknown source country.
+Mirror-computed shares, tone means and smoothed values carry four decimals. Upstream DOC and TV values retain their precision. The mirror notice identifies the source of the counts and shares, and warns that zero matches cannot establish absence. When the plan contains a keyword or phrase the notice explains title and entity matching. It suggests `theme:` for translated coverage only when the query requires a keyword or phrase, including an OR group made entirely of those terms. An excluded keyword or one joined to a filter by OR does not require a keyword match. Country breakdowns also count omitted matches from outlets with unknown source country. Partial answers name the requested and searched bounds and internal gaps in the notice. The only exception is a relative window short by at most 45 minutes at the end alone. The coverage fields still disclose that lag.
 
 ## Workflow Analysis
 
@@ -252,7 +275,7 @@ Do not append a historical TV query to a recent DOC workflow without establishin
 - Compile mirror queries of at most 1,000 characters and 100 elements. The worker answers one query at a time, so the bound caps what any one call can hold it for; a longer query goes to DOC alone, as it would without a mirror.
 - Treat a 404 on a slot file as pending, stopping that feed's walk for the run, until the slot is two hours older than the feed's manifest slot, then record a gap and continue. A manifest-listed file can answer 404 for a few minutes (the translation feed has), so a short wait recovers the slot; other non-200 statuses stop the run and the next run resumes from the ledger.
 - Prefer the mirror when the query needs only stored fields and the window is covered, to spare a paced request. When DOC goes first and returns an empty answer, replace it only with a mirror result that has a match. GDELT sends `{}` under load as well as for no matches.
-- Pass explicit dates to GDELT unclamped, and advertise an older window on a surface only for a mode GDELT has answered live for one. The documentation contradicts itself on the reach of `startdatetime`, and answering for five modes does not establish the other two, so those keep the three-month wording until their own check passes.
+- Pass explicit DOC dates through without an age check. Require dated results for each mode before advertising historical windows. Both `timelinevolraw` and `timelinevolinfo` returned January 2019 points, including denominators and article links respectively.
 - Resolve relative windows with UTC arithmetic. GDELT reads `timespan` in UTC, and stepping with local-time setters puts a window that crosses a daylight-saving change an hour off on hosts in such a zone.
 - Key the rate-limit cooldown by API (DOC, TV, Context) in front of one shared request slot and gap. GDELT throttles the three APIs separately (TV and Context answered 200 within 60 s of DOC rate limits), and a shared streak let one API's success reset another's backoff. The cost is a separate backoff ladder per API when several refuse at once, still inside the shared one-request-per-gap rate.
 - Send an on-the-hour end one second earlier on every TV tool that takes a window, because every period starts on the clock hour and ENDDATETIME is exclusive, so an untrimmed end counts a whole extra period. Pin `dateres` on `gdelt_search_tv` where the trimmed second would move GDELT to a finer period, because trimming without it would return 1,095 daily points for a three-year window. Widen shorter analytics windows to their clock hours to meet GDELT's 30-minute minimum. Preserve an exactly 30-minute window ending on the hour because trimming it would make an otherwise valid request fail.
@@ -263,8 +286,9 @@ Do not append a historical TV query to a recent DOC workflow without establishin
 
 ## Known Limitations
 
-- DOC's rolling three-month window excludes historical global article retrieval. Bulk historical GDELT data is outside this server.
+- Article search covers the last three months. Older `volume_with_articles` timelines provide sample links. Event search covers machine-coded reports and does not supply a complete historical article index.
 - Sentence search reaches back 72 hours, covers English-language coverage only, and sees a subset of what DOC indexes; for older coverage, other languages, or the DOC-only filters (`sourcecountry:`, `sourcelang:`, `theme:`, tone, `domain:`), use `gdelt_search_articles`. The local mirror holds no sentences and never answers it.
+- The TV 2.0 endpoint currently serves a relocation page. The five TV tools depend on that endpoint ([#114](https://github.com/cyanheads/gdelt-mcp-server/issues/114)).
 - TV monitoring varies by station, network, and market; consult current catalog dates rather than applying one universal archive boundary. The catalog does not guarantee uninterrupted coverage inside a date range.
 - Provider caps can prevent complete article/clip retrieval, especially dense TV hours. There is no cursor past those caps.
 - GDELT rate limiting and temporary failures can persist beyond minimum spacing; no TV-availability guarantee is made. The response cache serves stored answers only for requests this process has already made, for at most 24 hours, and DOC also answers empty while overloaded, so an empty DOC answer is not by itself evidence of no coverage.

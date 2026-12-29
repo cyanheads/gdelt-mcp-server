@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: gdelt-mcp-server
-abstract: "Model Context Protocol (MCP) server for the GDELT Project, providing search and analysis of global news coverage and US television transcripts."
+abstract: "Model Context Protocol (MCP) server for GDELT global news coverage, reported events by location and US television transcripts."
 type: software
 authors:
   - family-names: Hand

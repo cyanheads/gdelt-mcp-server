@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/gdelt-mcp-server</h1>
-  <p><b>Search and analyze global news coverage and US television transcripts from the GDELT Project's real-time APIs via MCP. STDIO or Streamable HTTP.</b>
-  <div>11 Tools</div>
+  <p><b>Search global news coverage, reported events by location and US TV transcripts from the GDELT Project via MCP. STDIO or Streamable HTTP.</b>
+  <div>12 Tools</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.10.4-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/gdelt-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/gdelt-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/gdelt-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.10.4-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/gdelt-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/gdelt-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/gdelt-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,13 +29,16 @@
 
 ## Overview
 
-News and TV coverage analysis from the GDELT Project: global news in 65+ languages, and historical TV transcripts across 150+ stations, with coverage dates varying by station. Article search and relative `timespan` windows cover the last 3 months; explicit dates reach older windows in the coverage timeline's `volume` and `tone` modes, the language and country breakdowns, and the tone distribution. Sentence search reads what the last 72 hours of English-language coverage said. Search articles, sentences, and clips, track coverage spikes, analyze tone, and compare coverage across languages, countries, stations, and shows.
+Search global news in 65+ languages and find reported events by location, actor and action. Article search and relative DOC `timespan` windows cover the last three months. Explicit dates reach older windows in all four timeline modes, source language and country breakdowns, and tone distributions. Sentence search covers the last 72 hours of English-language reporting.
+
+The five TV tools cover historical transcripts across 150+ stations with different monitoring dates. GDELT's TV 2.0 endpoint now returns a relocation page, so these calls can fail until the [TV migration](https://github.com/cyanheads/gdelt-mcp-server/issues/114).
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
 | `gdelt_search_articles` | Search recent global news with full-text and filter operators. Returns every fetched in-window article, up to 250 per call, with date-window continuation guidance at the provider ceiling. |
+| `gdelt_search_events` | Find machine-coded reports by action location, actor and CAMEO category. Compare day and place counts and inspect the source URLs. |
 | `gdelt_search_sentences` | Read the sentences of the last 72 hours of English-language news that hold every query term, one per article, with the surrounding text and a window to re-run for the next matches. |
 | `gdelt_get_coverage_timeline` | Track normalized coverage, raw matching-article counts with monitored denominators, or average tone. Expand supplied article references for selected timesteps. |
 | `gdelt_get_tone_distribution` | Get a tone histogram (bins ~−30 to +30) showing whether coverage is uniformly negative, bimodal, or clustered near neutral. |
@@ -52,13 +55,35 @@ News and TV coverage analysis from the GDELT Project: global news in 65+ languag
 ### `gdelt_search_articles` <sub>tool</sub>
 
 - Full GDELT query syntax: phrases, boolean OR, exclusion, filter operators (`sourcecountry:`, `sourcelang:`, `domain:`, `theme:`, `tone<`/`tone>`), proximity (`near20:`) and repetition (`repeat3:`) — `gdelt_search_themes` finds the identifiers `theme:` takes
+- A `sourcecountry:` filter selects the outlet by FIPS code (`CH` for China, `GM` for Germany, `AU` for Austria). Use a name without spaces such as `sourcecountry:southkorea` to avoid ISO code confusion. The four DOC tools explain recognized codes in the notice, including exclusions.
+- For links older than three months, use `gdelt_get_coverage_timeline` with `volume_with_articles` and explicit dates. Expand a timestep with `points` to see the links GDELT supplied.
 - Configurable sort (`relevance`, `dateDesc`, `dateAsc`, `toneDesc`, `toneAsc`, `hybridRel`) and fetch count, up to 250 per call; larger `maxRecords` values clamp to 250 by default
 - Returns URL, title, `seendate` (when GDELT saw the article, not its publication time), domain, language, source country, and social image URL
 - OR joins terms inside parentheses, in any case. A query that is only terms, or only source filters, joined by OR (`climate OR energy`) is sent as one group, `(climate OR energy)`, which `effectiveQuery` and the notice show; any other query with OR outside parentheses (`climate OR energy sourcelang:english`, `climate OR sourcelang:english`) fails `invalid_query` before any request, and a lowercase `or` first or last stays a word. On TV tools, a trailing bare `or` before an appended station selector fails locally
+- DOC, Context and TV queries normalize paired typographic double quotes and apostrophes within or at the end of words before grouping OR. Text already inside straight double quotes stays literal. Check `effectiveQuery` for the query that ran.
 - A blank `query`, or a `timespan` that is not a number with an optional unit after it (`24hours`, `7d`, `60`), is refused before any request (on all four DOC tools). A `timespan` over 3 months is sent as given and runs on 3 months, disclosed in `windowClamp`
+- Empty `startDatetime` or `endDatetime` values count as omitted on all nine tools that accept them. Supply both bounds or neither.
 - An explicit `startDatetime`/`endDatetime` window under 30 minutes is never sent to DOC (on all four DOC tools): a local GKG mirror answers it where one runs, and otherwise the call fails `invalid_date_range`
 - Returns every fetched in-window article. At the provider ceiling, `continuationWindows` gives narrower date windows to re-query (de-duplicate by `url`), halving a window of 60 minutes or more. A shorter one has no halves DOC accepts: it gets one window per 15-minute slot a local GKG mirror holds where one can answer it, until a mirror answer is down to one slot, and none otherwise. The ceiling is not a cursor; an indivisible window can still contain more matches than one call returns
 - Articles outside an explicit `startDatetime`/`endDatetime` window are dropped, and the notice counts them
+
+---
+
+### `gdelt_search_events` <sub>tool</sub>
+
+Find reports about actions in a country, including translated reporting. For example, to find reports of fighting in Sudan or Ethiopia added on December 27, 2026, call `gdelt_search_events` with
+
+```json
+{"country":["Sudan","ET"],"eventType":"fight","startDate":"2026-12-27","endDate":"2026-12-27"}
+```
+
+- `country` takes one or more English names or FIPS codes for the action location, and the answer names each country it searched. Two letters read as FIPS, not ISO (`CH` is China, `CN` is Comoros). `place` matches part of the location name, and `actor` matches part of either actor's name, ignoring case.
+- GDELT files most reports from Gaza under Israel. Use `"country":["Israel","Gaza Strip"]` with `"place":"gaza"` to read them all. Reports that name only "Congo" sit under `CF`, so `"Congo"` searches both Congos. The notice says so when a search leaves either group out.
+- Use a [CAMEO](https://data.gdeltproject.org/documentation/CAMEO.Manual.1.1b3.pdf) root such as `fight` (`"19"`) for a specific action or a class such as `material conflict` (`4`) for a broader set. Keep leading zeros on roots `"01"` through `"09"`.
+- Dates are inclusive UTC days **added to GDELT**. Both default to today. A start alone runs through today, an end alone selects that day. The tool scans up to seven days at once. `eventDate` can be earlier than `dateAdded`.
+- `totalEvents`, `totalPlaces` and daily counts cover every match in the files read. `limit` (default 10, cap 100) and `offset` page the events by mentions and the places by count together. Follow `nextOffset` with the same filters, then start `remainingRange` at offset zero.
+- Inspect `coverage` for the latest slot read and gaps in each feed. A day with no usable file has a null count. If the scan is partial, retry incomplete days separately. New files can change the ranking between pages.
+- [GDELT](https://www.gdeltproject.org/) codes reports automatically. Several records can describe one incident. Mentions cover only the initial update. Coordinates are centroids, so check geographic precision and the source article before drawing conclusions.
 
 ---
 
@@ -80,8 +105,9 @@ News and TV coverage analysis from the GDELT Project: global news in 65+ languag
 - Reference-bearing timesteps carry their first 3 links beside `referenceCount`, the number of references GDELT supplied, not all matching articles. `points: ["<date>"]` selects named timesteps with every supplied link; GDELT's reference list itself is capped at ten
 - Pages whole timesteps with `offset` and `limit` (default 10, cap 400); `nextOffset` retrieves the next page. Each series' `pointCount` and `peak` cover the full series on every page; `pointCount` counts the points GDELT returned, not the window's timesteps
 - Smoothing accepts 0–30 timesteps. Width N > 1 returns trailing moving averages: the first N−1 source steps cannot produce a value, and peaks can appear later. In `volume_raw`, smoothing changes `value` and preserves `norm`. A mirror tone average includes only observed bucket means within those N consecutive steps. A bucket without a toned match has no point
-- Time range uses `timespan` (up to 3 months) or explicit `startDatetime`/`endDatetime`; `dateResolution` (`15min`/`hour`/`day`) is the one GDELT reports, inferred from returned intervals only when it reports none. Mirror answers report their actual bucket width. In `volume` and `tone` modes an explicit window may predate the last 3 months; `volume_raw` and `volume_with_articles` cover only the last 3 months
-- `missingTimesteps` (present only above 0) counts the timesteps GDELT left out between the first and last it returned, and the notice names each missing run. A left-out timestep is a gap in GDELT's data, not zero coverage, which GDELT returns as 0. It is the same on every page and in every mode, never reported for a mirror answer, and leading steps dropped by smoothing are not gaps
+- All four modes accept explicit `startDatetime` and `endDatetime` windows older than three months. Relative `timespan` covers up to three months. `dateResolution` (`15min`, `hour`, `day`) comes from GDELT or, if absent, the intervals between points. The mirror reports its bucket width.
+- `missingTimesteps` counts gaps between returned DOC points and the notice names each run. A gap is missing GDELT data, not zero coverage. The count covers the whole series on every page, omits leading steps lost to smoothing and is absent for mirror answers or no gaps.
+- A DOC tone of 0 can mean no matching articles or neutral average tone. Compare unsmoothed `volume` over the same dates. Smoothed tones can include periods without coverage.
 - A `points` date matching no timestep, or an `offset` past the last timestep, is rejected with the valid values
 
 ---
@@ -90,6 +116,7 @@ News and TV coverage analysis from the GDELT Project: global news in 65+ languag
 
 - Histogram bins from approximately −30 to +30; each bin's `count` counts matching articles, while `referenceCount` counts supplied links. The default preview shows 3 links; `bins: [<bin>]` selects named bins with every supplied link. An unknown bin is rejected with the available bins
 - Summary fields over the whole histogram: `peakNegativeBin`, `peakPositiveBin`, `neutralPct` (% of articles in the −2 to +2 range)
+- The mirror rounds tones down for counts and references. For example, a score of −2.1 falls in bin −3.
 - Pages whole bins with `offset` and `limit` (default 10, cap 400), returning `nextOffset` when more remain. This is a snapshot across matching articles, unlike the tone timeline
 - Time range uses `timespan` (up to 3 months) or explicit `startDatetime`/`endDatetime`, and an explicit window may predate the last 3 months
 
@@ -112,10 +139,12 @@ News and TV coverage analysis from the GDELT Project: global news in 65+ languag
 ### `gdelt_search_themes` <sub>tool</sub>
 
 - Searches the identifiers in GDELT's [GKG theme lookup](https://data.gdeltproject.org/api/v2/guides/LOOKUP-GKGTHEMES.TXT) (59,315 themes); each match is the identifier, its listed count, and a paste-ready `operator` such as `theme:TAX_DISEASE_OUTBREAK`
+- Search English words. The lookup folds accents before matching and ranking, so `Ébola` finds `TAX_DISEASE_EBOLA`.
 - Case-insensitive, with no stemming or synonyms: words match parts of an identifier (`cyberattack` → `CYBER_ATTACK`, `plant disease` → `TAX_PLANTDISEASE`). If nothing matches, it retries once with a trailing `s` dropped (`protests` → `PROTEST`) and the notice says so
 - Ranked by exact match, then listed count (a static prevalence figure, not a live article total), then identifier
 - Pages with `offset` / `limit` (default 25, cap 100); larger limits clamp by default. `nextOffset` appears only when more matches remain, and an offset past a non-empty result fails `offset_out_of_range`
 - Does not queue behind the DOC, Context, and TV rate limit
+- If a DOC search comes back empty, the notice can suggest alternatives to unlisted `theme:` identifiers. GDELT can use an identifier before adding it to the lookup.
 
 ---
 
@@ -183,10 +212,10 @@ GDELT-specific:
 
 Agent-friendly output:
 
-- Query echo on every response: the original query and the `timespan` sent (a window the call ran on instead is in `windowClamp`), so calls chain without re-deriving parameters
+- Query tools echo `effectiveQuery` for follow-ups. `windowClamp` identifies a shorter window when a requested timespan exceeds the supported range.
 - Typed series `label` fields (`"Volume Intensity"`, `"Average Tone"`, language/country names) instead of positional arrays
 - Station metadata with an `isActive` boolean and ISO 8601 dates
-- Empty results include a `notice` on how to broaden the query. DOC can return an empty answer under load. A mirror zero applies only to the records and fields the mirror searched
+- DOC can return an empty answer under load. A mirror zero applies only to the records and fields the mirror searched.
 - Provenance fields: `staleResponse` (`fetchedAt`, `ageSeconds`, `reason`) on every DOC, Context, and TV tool when a stored answer was served; `source`, `attempts`, and `coverage` on the four DOC tools while a mirror is configured
 
 ## Getting started
@@ -271,7 +300,7 @@ MCP_TRANSPORT_TYPE=http MCP_HTTP_PORT=3010 bun run start:http
 
 ### Prerequisites
 
-- [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+- [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 - No API key required — GDELT is a free public API.
 
 ### Installation
@@ -308,8 +337,8 @@ All configuration is validated at startup via Zod schemas in `src/config/server-
 | Variable | Description | Default |
 |:---------|:------------|:--------|
 | `GDELT_BASE_URL` | Override the GDELT API base URL for the DOC, Context, and TV APIs. | `https://api.gdeltproject.org/api/v2` |
-| `GDELT_REQUEST_DELAY_MS` | Minimum milliseconds between GDELT requests (enforces 1 req/5s limit). | `5300` |
-| `GDELT_REQUEST_TIMEOUT_MS` | Deadline for a single GDELT request (a call with retries is bounded at twice this). | `60000` |
+| `GDELT_REQUEST_DELAY_MS` | Minimum gap in milliseconds between DOC, Context and TV requests. | `5300` |
+| `GDELT_REQUEST_TIMEOUT_MS` | Timeout per attempt in milliseconds. DOC, Context and TV retries share twice this budget. Event downloads use at most five seconds per attempt. | `60000` |
 | `GDELT_CLAMP_LIMITS` | Clamp oversized positive integer counts to each tool's served cap, with `limitClamp`, a log, and a counter. Set `false` to reject above-cap counts instead. | `true` |
 | `GDELT_MIRROR_PATH` | SQLite database file of the [local GKG mirror](#local-gkg-mirror). Unset leaves the mirror off. | none |
 | `GDELT_MIRROR_WINDOW_DAYS` | Days of 15-minute GKG slots the mirror keeps, 1–90. | `7` |
@@ -369,7 +398,7 @@ The Dockerfile defaults to HTTP transport, stateless session mode, and logs to `
 
 ### Local GKG mirror
 
-The DOC API sometimes refuses requests for long stretches, or answers empty while overloaded. The optional mirror keeps a local SQLite copy of GDELT's Global Knowledge Graph (GKG), the English and translingual feeds GDELT publishes every 15 minutes on `data.gdeltproject.org`, so the four DOC tools (`gdelt_search_articles`, `gdelt_get_coverage_timeline`, `gdelt_get_tone_distribution`, `gdelt_get_coverage_breakdown`) can still answer. It is off unless `GDELT_MIRROR_PATH` is set. TV tools, sentence search, and theme search never use it.
+The DOC API sometimes refuses requests for long stretches, or answers empty while overloaded. The optional mirror keeps a local SQLite copy of GDELT's Global Knowledge Graph (GKG), the English and translingual feeds GDELT publishes every 15 minutes on `data.gdeltproject.org`, so the four DOC tools (`gdelt_search_articles`, `gdelt_get_coverage_timeline`, `gdelt_get_tone_distribution`, `gdelt_get_coverage_breakdown`) can still answer. It is off unless `GDELT_MIRROR_PATH` is set. Event search, TV tools, sentence search and theme search run independently of the mirror.
 
 **Which source answers?**
 
@@ -383,11 +412,12 @@ Both feeds must cover the requested window for a direct filter search. A `timesp
 
 Read `source` and the `notice` before comparing results. A direct mirror hit returns `source: "gkg_mirror"` without a DOC attempt. When both sources were considered, `attempts` lists their outcomes in order. If neither can answer a refused request, the error preserves DOC's reason and includes the mirror's outcome. Cancellation stops the call. A DOC query error does not trigger fallback.
 
-For partial mirror answers, `coverage` gives the actual bounds and counts missing 15-minute slots. A slot missing either feed contributes no articles or denominator. A bucket with no complete slots is absent from the series, and smoothing uses only observed values within the elapsed interval.
+For partial mirror answers, `coverage` gives the actual bounds and counts missing 15-minute slots. A slot missing either feed contributes no articles or denominator. A bucket with no complete slots is absent from the series, and smoothing uses only observed values within the elapsed interval. The notice also gives the searched and requested bounds and the number of missing slots, except when the only shortfall is a relative end lag of at most 45 minutes.
 
 **How its answers differ from DOC's.**
 
 - Keywords match titles and entity names (persons, organizations, locations), not article text. Translated articles keep their source-language titles.
+- `domain:` matches the end of the article hostname, and `domainis:` matches the whole hostname. The mirror drops a leading `www.` from hosts and filters, and the port from hosts. It uses the GKG source common name for country lookup.
 - `theme:` matches the exact theme ID. GKG themes are tagged on translated articles too, so a `theme:` element in place of a keyword reaches non-English coverage the keyword misses; the notice says so when the query requires a keyword. `sourcecountry:` and country breakdowns use GDELT's 2015 domain-to-country file, which covered 83–92% of sampled rows; matching articles from outlets it doesn't list are left out of country series and counted in the notice.
 - Counts, shares, and the `volume_raw` denominator are over mirrored articles, so they can differ from DOC's figures. Shares, tone means, and smoothed values the mirror computes carry four decimals, as DOC's normalized values do.
 - For filter-only queries the mirror picks the newest article references for `volume_with_articles` and tone bins.
@@ -409,7 +439,9 @@ docker run -d --name gdelt -p 3010:3010 \
 docker exec gdelt bun run mirror:init
 ```
 
-`bun run mirror:verify` (or `docker exec gdelt bun run mirror:verify`) reports the SQLite integrity check, sync status, row count, and each feed's covered slots and gaps.
+**Upgrading a mirror.** Stop processes writing to the store with an older version first. The first open upgrades existing article hosts and builds the theme index in place. It preserves the slot ledger and country assignments, so no new download is required. The server starts at once and works as if no mirror were configured until the upgrade finishes, which can take minutes on a store of several gigabytes. An interrupted upgrade rolls back and begins again on the next start. An older version still opens an upgraded store but writes article hosts the old way, so after a rollback `domain:` filters can miss those articles until they leave the window.
+
+`bun run mirror:verify` (or `docker exec gdelt bun run mirror:verify`) reports the SQLite integrity check, sync status, row count, and each feed's covered slots and gaps. It opens the store for writing and applies pending upgrades.
 
 **Disk and bandwidth.** A stored article takes about 1.8 KB, plus about 3 MB for the domain-to-country table. A 7-day window (the default) runs about 3 GB in a typical week and up to about 5.6 GB at weekday peak volume; a busy 15-minute slot holds up to about 4,760 rows across both feeds. The first `mirror:init` for 7 days fetches about 1,344 files, up to about 12.5 GB, and takes 50–60 minutes, most of it the pause between files. Steady-state refresh downloads 0.56–1.71 GB a day. Size scales with `GDELT_MIRROR_WINDOW_DAYS`.
 
@@ -421,7 +453,8 @@ docker exec gdelt bun run mirror:init
 |:----------|:--------|
 | `src/index.ts` | `createApp()` entry point — registers tools and inits services. |
 | `src/config` | Server-specific environment variable parsing and validation with Zod. |
-| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). Eleven tools across the DOC, Context, and TV APIs and the GKG theme lookup. |
+| `src/mcp-server/tools` | Twelve tool definitions (`*.tool.ts`) for DOC, Context, TV, event reports and the GKG theme lookup. |
+| `src/services/events` | Quarter-hour event exports, CAMEO labels, location and actor filters, aggregate counts and paging. |
 | `src/services/gdelt` | `GdeltDocService`, `GdeltContextService`, and `GdeltTvService` wrapping the DOC, Context, and TV APIs, a rate-limit cooldown per API in front of the request slot all three share, the response cache that serves repeated and stale answers, the router that selects DOC or the mirror, and `GdeltThemeService` for the GKG theme lookup. |
 | `src/services/gkg-mirror` | The optional local GKG mirror: feed download and parsing, the SQLite store and its worker thread, the DOC query compiler, and the queries that emulate the four DOC modes. |
 | `scripts` | Repository tooling, including the `mirror:init`, `mirror:refresh`, and `mirror:verify` scripts. |
