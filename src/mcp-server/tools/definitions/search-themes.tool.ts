@@ -42,9 +42,9 @@ export const gdeltSearchThemes = tool('gdelt_search_themes', {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The query has no letter or digit to match — blank, whitespace, or only punctuation such as "___".',
+      when: 'The query has no Latin letter or digit after accent folding and removing a leading theme:.',
       recovery:
-        'Retry gdelt_search_themes with at least one word of letters or digits, such as "drought" or "cyber attack".',
+        'Retry gdelt_search_themes with an English word or identifier using Latin letters and digits, such as "drought" or "cyber attack".',
     },
     {
       reason: 'offset_out_of_range',
@@ -70,7 +70,7 @@ export const gdeltSearchThemes = tool('gdelt_search_themes', {
           'prefix with a word ("wb water", "crisislex"), or a whole identifier to confirm it is ' +
           'listed ("TAX_DISEASE_OUTBREAK"). Case-insensitive; a leading theme: is ignored; every ' +
           'word must match, or all the words joined must ("plant disease" matches TAX_PLANTDISEASE). ' +
-          'Must contain at least one letter or digit.',
+          'Search in English. Accents are folded (Ébola matches ebola). Include at least one A–Z letter or digit after folding.',
       ),
     offset: z
       .number()
@@ -153,7 +153,9 @@ export const gdeltSearchThemes = tool('gdelt_search_themes', {
     if (themeQueryWords(input.query).length === 0) {
       throw ctx.fail(
         'invalid_query',
-        `Query ${quoteText(input.query)} has no letter or digit to match against theme identifiers.`,
+        /\p{L}/u.test(input.query.replace(/^\s*theme:/i, ''))
+          ? `Query ${quoteText(input.query)} cannot be matched. Identifiers use Latin letters and digits. Try the English word.`
+          : `Query ${quoteText(input.query)} has no letter or digit to match against theme identifiers.`,
       );
     }
 
@@ -194,7 +196,7 @@ export const gdeltSearchThemes = tool('gdelt_search_themes', {
     if (totalMatches === 0) {
       notices.push(
         `No GKG theme matched ${query}${singular ? ` or ${singular}` : ''}. Theme ` +
-          'identifiers carry no labels or synonyms — retry gdelt_search_themes with fewer words, a ' +
+          'identifiers carry no labels or synonyms — retry gdelt_search_themes in English with fewer words, a ' +
           'singular, or a shorter stem (e.g. "displac" instead of "displacement").',
       );
     }

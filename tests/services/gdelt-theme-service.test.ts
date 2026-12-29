@@ -14,6 +14,7 @@ import {
   GKG_THEMES_URL,
   themeQueryWords,
 } from '@/services/gdelt/gdelt-theme-service.js';
+import { expectLinearCost, fill, REGEX_SAFE_SIZES } from '../helpers/linear-cost.js';
 
 const EXCERPT = readFileSync(
   new URL('../fixtures/gkg-themes-excerpt.txt', import.meta.url),
@@ -49,7 +50,97 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('themeQueryWords', () => {
+describe('themeQueryWords folding', () => {
+  it('does not split words on letters that have no ASCII decomposition', () => {
+    expect(themeQueryWords('Øbola Łódź Straße')).toEqual(['øbola', 'łodz', 'straße']);
+    // Look-alike letters from a neighboring keyboard layout are a typo inside one word.
+    expect(themeQueryWords('\u0435bola \u03B1id')).toEqual(['\u0435bola', '\u03B1id']);
+    expect(themeQueryWords('洪水')).toEqual([]);
+  });
+  it.each([
+    ['flood 洪水', ['flood']],
+    ['эпидемия ebola', ['ebola']],
+    ['election 選挙 fraud', ['election', 'fraud']],
+    ['refugee لاجئ', ['refugee']],
+    ['covid新冠', ['covid']],
+    ['5G通信', ['5g']],
+    ['Hawaiʻi', ['hawai', 'i']],
+    ['Qurʾan', ['qur', 'an']],
+  ])('drops the part of %s no identifier can hold', (query, words) => {
+    expect(themeQueryWords(query)).toEqual(words);
+  });
+  it('folds accents before splitting words and preserves numbers', () => {
+    expect(themeQueryWords('Ébola E\u0301bola réfugié 123')).toEqual(['ebola', 'refugie', '123']);
+  });
+  it('folds query text in linear time', () => {
+    expectLinearCost(
+      [
+        ['digits', (n) => '1'.repeat(n)],
+        ['accents', (n) => fill('\u0301\u0327', n)],
+        ['line ending', (n) => `${fill('§1 x', n - 2)}\ny`, REGEX_SAFE_SIZES],
+        ['line breaks', (n) => fill('  \r\n', n), REGEX_SAFE_SIZES],
+      ],
+      themeQueryWords,
+    );
+  }, 0);
+});
+
+describe('GdeltThemeService suggestions', () => {
+  it('keeps the caller budget independent of an in-flight search', async () => {
+    const gate = Promise.withResolvers<Response>();
+    fetchSpy.mockImplementation(() => gate.promise);
+    const svc = new GdeltThemeService(1000);
+    const caller = new AbortController();
+    const suggestions = svc.suggest(
+      new Set(['CYBERATTACK']),
+      createMockContext({ signal: caller.signal }),
+    );
+    const search = svc.search('displaced', createMockContext());
+    const reason = new Error('stop suggestions');
+    caller.abort(reason);
+    await expect(suggestions).rejects.toBe(reason);
+    gate.resolve(new Response(EXCERPT));
+    expect(themesOf(await search)[0]).toBe('DISPLACED');
+    expect(fetchSpy).toHaveBeenCalledOnce();
+  });
+
+  it('leaves an exhausted call alone without fetching a lookup', async () => {
+    const ctx = createMockContext();
+    const expired = { ...ctx, timestamp: new Date(Date.now() - 55_000).toISOString() };
+    const svc = new GdeltThemeService(1000);
+    expect(await svc.suggest(new Set(['CYBERATTACK']), expired)).toEqual(new Map());
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('aborts the download when the sole caller cancels and allows another load', async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    fetchSpy.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init!.signal!;
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          started.resolve(signal);
+        }),
+    );
+    const service = new GdeltThemeService(1000);
+    const controller = new AbortController();
+    const result = service.suggest(
+      new Set(['CYBERATTACK']),
+      createMockContext({ signal: controller.signal }),
+    );
+    const signal = await started.promise;
+    const reason = new Error('stop lookup');
+    controller.abort(reason);
+    await expect(result).rejects.toBe(reason);
+    expect(signal.aborted).toBe(true);
+    serve(EXCERPT);
+    const retry = await service.suggest(new Set(['CYBERATTACK']), createMockContext());
+    expect(retry.get('CYBERATTACK')).toEqual(['CYBER_ATTACK']);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('themeQueryWords parsing', () => {
   it('lowercases, splits on non-alphanumerics, drops a leading theme:, and dedupes', () => {
     expect(themeQueryWords('Cyber-Attack  cyber')).toEqual(['cyber', 'attack']);
     expect(themeQueryWords('  theme:TAX_DISEASE_OUTBREAK')).toEqual(['tax', 'disease', 'outbreak']);
@@ -64,6 +155,25 @@ describe('themeQueryWords', () => {
 });
 
 describe('GdeltThemeService loading', () => {
+  it.each([0, 1])('cancels waiter %i independently of the shared lookup', async (index) => {
+    const gate = Promise.withResolvers<Response>();
+    fetchSpy.mockImplementation(async (_url, init) => {
+      init?.signal?.addEventListener('abort', () => gate.reject(init.signal?.reason));
+      return gate.promise;
+    });
+    const svc = new GdeltThemeService(1000);
+    const callers = [new AbortController(), new AbortController()];
+    const results = Promise.allSettled(
+      callers.map(({ signal }) => svc.search('displaced', createMockContext({ signal }))),
+    );
+    const reason = new DOMException('stop search', 'AbortError');
+    callers[index]!.abort(reason);
+    gate.resolve(new Response(EXCERPT));
+    const done = await results;
+    expect(done[index]).toEqual({ status: 'rejected', reason });
+    expect(done[1 - index]?.status).toBe('fulfilled');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
   it('fetches the https lookup once and serves later searches from the held index', async () => {
     serve(EXCERPT);
     const svc = new GdeltThemeService(1000);

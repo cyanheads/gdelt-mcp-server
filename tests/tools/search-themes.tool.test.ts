@@ -60,6 +60,50 @@ afterEach(() => {
 });
 
 describe('gdelt_search_themes definition', () => {
+  it('does not broaden a word with an unsupported letter into a token prefix', async () => {
+    const result = await callWire({ query: 'Ødrought' });
+    expect(structured(result)).toMatchObject({
+      matches: [],
+      totalMatches: 0,
+      effectiveQuery: 'Ødrought',
+    });
+    expect(textOf(result)).toContain('English');
+  });
+  it.each(['theme:DÍSPLACED', 'theme:DI\u0301SPLACED'])(
+    'ranks folded exact IDs first and echoes %s',
+    async (query) => {
+      const result = await callWire({ query, limit: 1 });
+      expect(structured(result)).toMatchObject({
+        effectiveQuery: query,
+        matches: [{ theme: 'DISPLACED' }],
+        nextOffset: 1,
+      });
+      expect(textOf(result)).toContain(query);
+      expect(textOf(result)).toContain('theme:DISPLACED');
+    },
+  );
+
+  it('folds plural retries and guides empty searches in English', async () => {
+    const plural = await callWire({ query: 'prótests' });
+    expect(structured(plural).matches[0]?.theme).toBe('PROTEST');
+    expect(textOf(plural)).toContain('"protest"');
+    const empty = await callWire({ query: 'réfugié' });
+    expect(structured(empty).notice).toContain('English');
+    expect(textOf(empty)).toContain('English');
+    expect(gdeltSearchThemes.input.shape.query.description).toContain('English');
+  });
+
+  it('explains the Latin alphabet for non-Latin queries', async () => {
+    const result = await callWire({ query: '洪水' });
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        message: expect.stringMatching(/Latin.*English/),
+        data: { reason: 'invalid_query' },
+      },
+    });
+    expect(textOf(result)).toMatch(/Latin.*English/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
   it('is read-only and open-world, with the pinned input bounds', () => {
     expect(gdeltSearchThemes.annotations).toMatchObject({
       readOnlyHint: true,

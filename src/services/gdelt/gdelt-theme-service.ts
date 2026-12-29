@@ -7,7 +7,7 @@
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';
-import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { fetchWithTimeout } from '@cyanheads/mcp-ts-core/utils';
 import { quoteText } from '@/mcp-server/tools/markdown-escape.js';
 import { GDELT_UNAVAILABLE_DATA } from './gdelt-fetch.js';
@@ -41,20 +41,29 @@ export type ThemeSearchResult = {
 };
 
 /**
- * The query's search words: a leading `theme:` dropped, lowercased, split on every run of
- * characters other than `a–z`/`0–9`, deduplicated. Empty when the query has no letter or digit.
+ * A run of digits and the letters that can share a word with ASCII ones, by spelling (`øbola`) or
+ * by a look-alike typo (Cyrillic `е` in `еbola`). Such a word stays whole, so its fragments cannot
+ * match unrelated themes; any other character, `洪` in `covid洪水` included, ends the word.
+ */
+const QUERY_WORD = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}0-9]+/gu;
+
+/**
+ * Search words after prefix removal and accent folding. A word without an ASCII letter or digit
+ * is dropped, since no identifier could match it. Empty when no word is left.
  */
 export function themeQueryWords(query: string): string[] {
-  const words = stripThemePrefix(query)
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  return [...new Set(words)];
+  const words = foldQuery(query).toLowerCase().match(QUERY_WORD) ?? [];
+  return [...new Set(words.filter((word) => /[a-z0-9]/.test(word)))];
 }
 
+type ThemeIndex = { rows: readonly ThemeRow[]; identifiers: Set<string> };
+
+/** Search and spelling suggestions share the lookup, including a concurrent first download. */
 export class GdeltThemeService {
-  /** The one load in flight or finished. Reset on failure so the next call fetches again. */
-  private index: Promise<readonly ThemeRow[]> | undefined;
+  private index: ThemeIndex | undefined;
+  private loading:
+    | { controller: AbortController; promise: Promise<ThemeIndex>; waiters: number }
+    | undefined;
   private readonly timeoutMs: number;
 
   constructor(timeoutMs: number) {
@@ -69,9 +78,54 @@ export class GdeltThemeService {
    * empty {@link themeQueryWords} first, since no words would match every theme.
    */
   async search(query: string, ctx: Context): Promise<ThemeSearchResult> {
-    const rows = await this.load(ctx);
+    const { rows } = await this.load(ctx, ctx.signal);
+    return this.match(rows, query);
+  }
+
+  /**
+   * Best-effort suggestions for absent identifiers. Spend at most three seconds of the
+   * caller's remaining budget, including the download and all alternatives in the query.
+   */
+  async suggest(identifiers: ReadonlySet<string>, ctx: Context): Promise<Map<string, string[]>> {
+    const suggestions = new Map<string, string[]>();
+    ctx.signal.throwIfAborted();
+    const deadline = Math.min(Date.parse(ctx.timestamp) + 55_000, Date.now() + 3000);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return suggestions;
+    const timeout = AbortSignal.timeout(remainingMs);
+    let index: ThemeIndex;
+    try {
+      index = await this.load(ctx, AbortSignal.any([ctx.signal, timeout]));
+    } catch (error) {
+      ctx.signal.throwIfAborted();
+      if (
+        !timeout.aborted &&
+        !(error instanceof McpError && error.data?.reason === 'gdelt_unavailable')
+      )
+        throw error;
+      return suggestions;
+    }
+    for (const identifier of identifiers) {
+      ctx.signal.throwIfAborted();
+      if (Date.now() >= deadline) break;
+      if (index.identifiers.has(identifier)) continue;
+      const compact = identifier.replaceAll('_', '');
+      const { matches } = this.match(index.rows, identifier);
+      const preferred: string[] = [];
+      const others: string[] = [];
+      for (const { theme } of matches) {
+        if (theme.replaceAll('_', '') === compact) preferred.push(theme);
+        else if (others.length < 3) others.push(theme);
+        if (preferred.length === 3) break;
+      }
+      suggestions.set(identifier, [...preferred, ...others].slice(0, 3));
+    }
+    return suggestions;
+  }
+
+  private match(rows: readonly ThemeRow[], query: string): ThemeSearchResult {
     const words = themeQueryWords(query);
-    const exact = stripThemePrefix(query).trim().toUpperCase();
+    const exact = foldQuery(query).trim().toUpperCase();
     const matches = rankExactFirst(matchRows(rows, words), exact);
     if (matches.length > 0) return { matches };
 
@@ -86,13 +140,31 @@ export class GdeltThemeService {
     return { matches: matchRows(rows, singularWords), singularWords };
   }
 
-  /** The parsed index, loading it on first use. Concurrent first calls share the one load. */
-  private load(ctx: Context): Promise<readonly ThemeRow[]> {
-    this.index ??= this.fetchIndex(ctx).catch((error: unknown) => {
-      this.index = undefined;
-      throw error;
-    });
-    return this.index;
+  /** An abort only cancels the download when the last waiter leaves. */
+  private async load(ctx: Context, signal: AbortSignal): Promise<ThemeIndex> {
+    signal.throwIfAborted();
+    if (this.index) return this.index;
+    if (!this.loading) {
+      const controller = new AbortController();
+      this.loading = { controller, waiters: 0, promise: this.fetchIndex(ctx, controller.signal) };
+    }
+    const load = this.loading;
+    load.waiters++;
+    const cancelled = Promise.withResolvers<never>();
+    const abort = () => cancelled.reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      const index = await Promise.race([load.promise, cancelled.promise]);
+      signal.throwIfAborted();
+      this.index = index;
+      return index;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      if (--load.waiters === 0) {
+        this.loading = undefined;
+        if (signal.aborted) load.controller.abort(signal.reason);
+      }
+    }
   }
 
   /**
@@ -101,11 +173,11 @@ export class GdeltThemeService {
    * `THEME<TAB>count` lines — surfaces as the retryable `gdelt_unavailable`. The failure's own
    * text is quoted in the message, which reaches content[] as its `Error:` line.
    */
-  private async fetchIndex(ctx: Context): Promise<readonly ThemeRow[]> {
+  private async fetchIndex(ctx: Context, signal: AbortSignal): Promise<ThemeIndex> {
     const startedAt = Date.now();
     let text: string;
     try {
-      const response = await fetchWithTimeout(GKG_THEMES_URL, this.timeoutMs, ctx);
+      const response = await fetchWithTimeout(GKG_THEMES_URL, this.timeoutMs, ctx, { signal });
       text = await response.text();
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
@@ -120,13 +192,17 @@ export class GdeltThemeService {
       themes: rows.length,
       durationInMs: Date.now() - startedAt,
     });
-    return rows;
+    return { rows, identifiers: new Set(rows.map((row) => row.theme)) };
   }
 }
 
-/** Strip one leading `theme:` (any case, after leading whitespace) — the operator, not a word. */
-function stripThemePrefix(query: string): string {
-  return query.replace(/^\s*theme:/i, '');
+/** Drop the operator and remove accents in linear time before tokenization or exact ranking. */
+function foldQuery(query: string): string {
+  return query
+    .replace(/^\s*theme:/i, '')
+    .replace(/\p{M}/gu, '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '');
 }
 
 /**
