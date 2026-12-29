@@ -49,11 +49,13 @@ type GkgMirrorOptions = {
   windowDays: number;
   transport: FeedTransport;
   logger: MirrorLogger;
+  /** Called under the write lock before a migration scans an existing article store. */
+  onUpgrade?: () => void;
 };
 
 /** The GKG mirror. Nothing opens until the first call. */
 export function createGkgMirror(options: GkgMirrorOptions): Mirror {
-  const store = sqliteMirrorStore(buildGkgMirrorStoreSpec(options.path));
+  const store = sqliteMirrorStore(buildGkgMirrorStoreSpec(options.path, options.onUpgrade));
   const log = options.logger;
   return defineMirror({
     name: 'gkg',

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  conflictingDocCountryName,
   docCountryName,
   resolveDocCountry,
   sourceCountryOperator,
@@ -28,6 +29,16 @@ function compiledFips(operator: string): string | undefined {
 }
 
 describe('resolveDocCountry', () => {
+  it('distinguishes DOC country disagreements and omissions from alternate labels', () => {
+    const conflicts = CODES.filter((code) => conflictingDocCountryName(code) !== undefined);
+    expect(
+      conflicts.map((code) => [code, docCountryName(code), conflictingDocCountryName(code)]),
+    ).toEqual([
+      ['GV', 'Guinea', 'Equatorial Guinea'],
+      ['LO', 'Slovak Republic', 'Czechoslovakia'],
+      ['RB', 'Serbia', null],
+    ]);
+  });
   it.each([
     ['serbia', 'RI'],
     ['equatorialguinea', 'EK'],

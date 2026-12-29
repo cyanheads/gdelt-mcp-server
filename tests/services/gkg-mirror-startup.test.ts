@@ -3,6 +3,7 @@
  * `GDELT_MIRROR_PATH` is set, hands it the config and transport, and disposes it on teardown;
  * `initGkgMirrorClient` schedules the 15-minute refresh on HTTP only, logs each completed run,
  * closes the client when scheduling fails, and `disposeGkgMirrorClient` removes the job. A store
+ * upgrade runs behind startup, and the mirror joins when it finishes. A store
  * path the mirror cannot open stops a real boot with the framework's configuration banner.
  * @module tests/services/gkg-mirror-startup.test
  */
@@ -10,7 +11,7 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configurationError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { configurationError, databaseError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { logger, schedulerService } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GkgMirrorClient } from '@/services/gkg-mirror/gkg-mirror-client.js';
@@ -63,7 +64,7 @@ afterEach(() => {
 });
 
 describe('src/index.ts mirror wiring', () => {
-  it('never loads the mirror client with GDELT_MIRROR_PATH unset, and registers the same eleven tools', async () => {
+  it('never loads the mirror client with GDELT_MIRROR_PATH unset, and registers all tools', async () => {
     vi.stubEnv('GDELT_MIRROR_PATH', undefined);
     const options = await loadEntry();
 
@@ -77,6 +78,7 @@ describe('src/index.ts mirror wiring', () => {
       'gdelt_get_tv_context',
       'gdelt_list_tv_stations',
       'gdelt_search_articles',
+      'gdelt_search_events',
       'gdelt_search_sentences',
       'gdelt_search_themes',
       'gdelt_search_tv',
@@ -144,10 +146,10 @@ describe('initGkgMirrorClient / disposeGkgMirrorClient', () => {
   it('on HTTP, schedules the refresh every 15 minutes, and the job runs refresh()', async () => {
     await real.initGkgMirrorClient(CONFIG, 'http');
 
-    expect(start).toHaveBeenCalledExactlyOnceWith({
-      path: '/var/lib/gdelt-mirror/gkg.db',
-      windowDays: 3,
-    });
+    expect(start).toHaveBeenCalledExactlyOnceWith(
+      { path: '/var/lib/gdelt-mirror/gkg.db', windowDays: 3 },
+      expect.anything(),
+    );
     expect(real.getGkgMirrorClient()).toBe(fake.client);
     expect(job()).toMatchObject({ id: JOB_ID, schedule: '*/15 * * * *' });
     expect(fake.refresh).not.toHaveBeenCalled();
@@ -257,6 +259,67 @@ describe('initGkgMirrorClient / disposeGkgMirrorClient', () => {
     }
   });
 
+  describe('while the store upgrades', () => {
+    let upgrade: PromiseWithResolvers<GkgMirrorClient>;
+    beforeEach(() => {
+      upgrade = Promise.withResolvers();
+      start.mockImplementation(((_data, options) => {
+        options?.onUpgrade?.();
+        options?.signal?.addEventListener('abort', () => upgrade.reject(options.signal?.reason));
+        return upgrade.promise;
+      }) satisfies typeof GkgMirrorClient.start);
+    });
+
+    it('lets the server start without the mirror, then activates it and its refresh', async () => {
+      const notice = vi.spyOn(logger, 'notice');
+      await real.initGkgMirrorClient(CONFIG, 'http');
+      expect(notice).toHaveBeenCalledWith(
+        expect.stringContaining('Upgrading the GKG mirror store'),
+        expect.anything(),
+      );
+      expect(real.getGkgMirrorClient()).toBeUndefined();
+      expect(job()).toBeUndefined();
+
+      upgrade.resolve(fake.client);
+      await vi.waitFor(() => expect(job()).toBeDefined());
+      expect(real.getGkgMirrorClient()).toBe(fake.client);
+    });
+
+    it('logs a failed upgrade and leaves the server running without the mirror', async () => {
+      const error = vi.spyOn(logger, 'error');
+      await real.initGkgMirrorClient(CONFIG, 'http');
+      const full = Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+      upgrade.reject(databaseError('Failed to open mirror store "gkg.db".', {}, { cause: full }));
+      await vi.waitFor(() => expect(error).toHaveBeenCalledOnce());
+      expect(error.mock.calls[0]).toMatchObject([
+        expect.stringContaining('upgrade failed'),
+        { message: expect.stringContaining('(SQLITE_FULL)') },
+        {},
+      ]);
+      expect(real.getGkgMirrorClient()).toBeUndefined();
+      expect(job()).toBeUndefined();
+    });
+
+    it('stops the upgrade on dispose without reporting a failure', async () => {
+      const error = vi.spyOn(logger, 'error');
+      await real.initGkgMirrorClient(CONFIG, 'http');
+      await real.disposeGkgMirrorClient();
+      await expect(upgrade.promise).rejects.toMatchObject({ name: 'AbortError' });
+      expect(error).not.toHaveBeenCalled();
+      expect(real.getGkgMirrorClient()).toBeUndefined();
+      expect(job()).toBeUndefined();
+    });
+
+    it('closes a store that finishes upgrading as the server stops', async () => {
+      await real.initGkgMirrorClient(CONFIG, 'http');
+      upgrade.resolve(fake.client);
+      await real.disposeGkgMirrorClient();
+      expect(fake.close).toHaveBeenCalledTimes(1);
+      expect(real.getGkgMirrorClient()).toBeUndefined();
+      expect(job()).toBeUndefined();
+    });
+  });
+
   it('removes the job and closes the client on dispose', async () => {
     await real.initGkgMirrorClient(CONFIG, 'http');
     expect(job()).toBeDefined();
@@ -312,7 +375,9 @@ describe('booting with a GDELT_MIRROR_PATH the store cannot open', () => {
       '@/services/gkg-mirror/gkg-mirror-client.js',
     );
     const start = actual.GkgMirrorClient.start.bind(actual.GkgMirrorClient);
-    vi.spyOn(actual.GkgMirrorClient, 'start').mockImplementation((data) => start(data, WORKER_URL));
+    vi.spyOn(actual.GkgMirrorClient, 'start').mockImplementation((data, options) =>
+      start(data, { ...options, workerUrl: WORKER_URL }),
+    );
     mocks.initGkgMirrorClient.mockImplementationOnce(actual.initGkgMirrorClient);
     const { createApp } =
       await vi.importActual<typeof import('@cyanheads/mcp-ts-core')>('@cyanheads/mcp-ts-core');

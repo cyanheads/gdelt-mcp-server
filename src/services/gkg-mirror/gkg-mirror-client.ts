@@ -54,11 +54,22 @@ type RequestFields<Op extends GkgMirrorWorkerOp> = Omit<
   'id' | 'op'
 >;
 
+type StartOptions = {
+  /** The entry to spawn; tests pass one with a stub network. */
+  workerUrl?: URL;
+  /** Called when the open begins upgrading a populated store. */
+  onUpgrade?: () => void;
+  /** Stops the worker and rejects with the signal's reason. A stopped upgrade rolls back. */
+  signal?: AbortSignal;
+};
+
 /** A running mirror worker. Obtain one with {@link GkgMirrorClient.start}. */
 export class GkgMirrorClient {
   readonly #worker: Worker;
   readonly #pending = new Map<number, Pending>();
   readonly #started = Promise.withResolvers<void>();
+  readonly #startTimer: ReturnType<typeof setTimeout>;
+  readonly #onUpgrade: (() => void) | undefined;
   #nextId = 1;
   /** The worker has opened the store. */
   #running = false;
@@ -67,8 +78,16 @@ export class GkgMirrorClient {
   #closing: Promise<void> | undefined;
   #refreshing: Promise<GkgMirrorRefreshOutcome> | undefined;
 
-  private constructor(worker: Worker) {
+  private constructor(worker: Worker, onUpgrade: (() => void) | undefined) {
     this.#worker = worker;
+    this.#onUpgrade = onUpgrade;
+    this.#startTimer = setTimeout(
+      () =>
+        this.#fail(
+          new Error(`The GKG mirror worker did not start within ${START_TIMEOUT_MS / 1000} s.`),
+        ),
+      START_TIMEOUT_MS,
+    );
     worker.on('message', (message: GkgMirrorWorkerMessage) => this.#onMessage(message));
     worker.on('error', (error) => this.#fail(toError(error)));
     worker.on('exit', (code) => {
@@ -80,27 +99,25 @@ export class GkgMirrorClient {
    * Spawn the worker and wait until it has opened the store. Rejects with the store's open error
    * rebuilt on this thread (the framework's `ConfigurationError` on Node without
    * `better-sqlite3`, its `DatabaseError` otherwise), or when the worker does not come up within
-   * 30 s. `workerUrl` is the entry to spawn; tests pass one with a stub network.
+   * 30 s. A store upgrade has no deadline: it scans every row in one transaction, so a limit it
+   * cannot meet would roll it back on every start.
    */
   static async start(
     data: GkgMirrorWorkerData,
-    workerUrl: URL = GKG_MIRROR_WORKER_URL,
+    { workerUrl = GKG_MIRROR_WORKER_URL, onUpgrade, signal }: StartOptions = {},
   ): Promise<GkgMirrorClient> {
-    const client = new GkgMirrorClient(new Worker(workerUrl, { workerData: data }));
-    const timer = setTimeout(
-      () =>
-        client.#fail(
-          new Error(`The GKG mirror worker did not start within ${START_TIMEOUT_MS / 1000} s.`),
-        ),
-      START_TIMEOUT_MS,
-    );
+    signal?.throwIfAborted();
+    const client = new GkgMirrorClient(new Worker(workerUrl, { workerData: data }), onUpgrade);
+    const onAbort = () => client.#fail(signal?.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
       await client.#started.promise;
     } catch (error) {
       await client.#worker.terminate();
       throw error;
     } finally {
-      clearTimeout(timer);
+      clearTimeout(client.#startTimer);
+      signal?.removeEventListener('abort', onAbort);
     }
     return client;
   }
@@ -228,6 +245,10 @@ export class GkgMirrorClient {
 
   #onMessage(message: GkgMirrorWorkerMessage): void {
     switch (message.type) {
+      case 'upgrading':
+        clearTimeout(this.#startTimer);
+        this.#onUpgrade?.();
+        return;
       case 'ready':
         this.#running = true;
         this.#started.resolve();
@@ -307,6 +328,8 @@ function toError(error: unknown): Error {
 
 let activeClient: GkgMirrorClient | undefined;
 let refreshScheduled = false;
+/** A store upgrade running behind startup. `done` never rejects. */
+let upgrade: { abort: AbortController; done: Promise<void> } | undefined;
 
 /**
  * Start the mirror worker when `GDELT_MIRROR_PATH` is set, and on HTTP transport schedule a
@@ -315,25 +338,60 @@ let refreshScheduled = false;
  * operator's `mirror:init`. stdio operators run `mirror:refresh` from cron instead.
  *
  * A store that will not open rejects with a `ConfigurationError` naming the path, why, and the
- * fix, which the framework prints as its startup banner before exiting 1.
+ * fix, which the framework prints as its startup banner before exiting 1. One that needs its
+ * one-time upgrade resolves at once, so the server serves without the mirror until the upgrade
+ * ends; an upgrade that fails is logged and leaves the mirror off.
  */
 export async function initGkgMirrorClient(
   config: Pick<ServerConfig, 'mirrorPath' | 'mirrorWindowDays'>,
   transport: 'http' | 'stdio',
 ): Promise<void> {
   if (!config.mirrorPath) return;
-  let client: GkgMirrorClient;
+  const abort = new AbortController();
+  const upgrading = Promise.withResolvers<undefined>();
+  const opening = openStore(config.mirrorPath, config.mirrorWindowDays, {
+    onUpgrade: () => upgrading.resolve(undefined),
+    signal: abort.signal,
+  });
+  const opened = await Promise.race([opening, upgrading.promise]);
+  if (opened) return activate(opened, transport);
+
+  const context = requestContextService.createRequestContext({ operation: 'gkg-mirror.upgrade' });
+  logger.notice(
+    'Upgrading the GKG mirror store. DOC tools answer from GDELT alone until it finishes.',
+    context,
+  );
+  const finish = async () => {
+    try {
+      const client = await opening;
+      if (abort.signal.aborted) return await client.close();
+      await activate(client, transport);
+      logger.notice('GKG mirror store upgraded. The mirror is in use.', context);
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      logger.error('GKG mirror upgrade failed. The mirror stays off.', toError(error), context);
+    }
+  };
+  upgrade = { abort, done: finish() };
+}
+
+async function openStore(
+  path: string,
+  windowDays: number,
+  options: StartOptions,
+): Promise<GkgMirrorClient> {
   try {
-    client = await GkgMirrorClient.start({
-      path: config.mirrorPath,
-      windowDays: config.mirrorWindowDays,
-    });
+    return await GkgMirrorClient.start({ path, windowDays }, options);
   } catch (error) {
     if (error instanceof McpError && error.code === JsonRpcErrorCode.DatabaseError) {
-      throw storeOpenError(config.mirrorPath, error);
+      throw storeOpenError(path, error);
     }
     throw error;
   }
+}
+
+/** Hand the open mirror to the DOC tools and, on HTTP, schedule its refresh. */
+async function activate(client: GkgMirrorClient, transport: 'http' | 'stdio'): Promise<void> {
   activeClient = client;
   if (transport !== 'http') return;
   try {
@@ -450,13 +508,16 @@ function storeFailureMessage(
   }
 }
 
-/** The running mirror client, or undefined when `GDELT_MIRROR_PATH` is unset. */
+/** The running mirror client, or undefined when `GDELT_MIRROR_PATH` is unset or its store is upgrading. */
 export function getGkgMirrorClient(): GkgMirrorClient | undefined {
   return activeClient;
 }
 
-/** Stop the scheduled refresh and close the worker. */
+/** Stop a running upgrade and the scheduled refresh, and close the worker. */
 export async function disposeGkgMirrorClient(): Promise<void> {
+  upgrade?.abort.abort();
+  await upgrade?.done;
+  upgrade = undefined;
   if (refreshScheduled) {
     schedulerService.remove(REFRESH_JOB_ID);
     refreshScheduled = false;

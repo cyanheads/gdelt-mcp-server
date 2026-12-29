@@ -99,6 +99,19 @@ describe('compileDocQuery — operator table', () => {
     ]);
   });
 
+  it('drops the www. the stored host never keeps', () => {
+    expect(plan('domain:www.BBC.co.uk domainis:www.un.org').clauses.map((c) => c.anyOf[0])).toEqual(
+      [
+        { kind: 'domain', domain: 'bbc.co.uk' },
+        { kind: 'domainis', domain: 'un.org' },
+      ],
+    );
+    // What is left must still be a domain: `com` would match every .com outlet.
+    expect(plan('domain:www.com domain:wwwhatsnew.com').clauses.map((c) => c.anyOf[0])).toEqual([
+      { kind: 'domain', domain: 'www.com' },
+      { kind: 'domain', domain: 'wwwhatsnew.com' },
+    ]);
+  });
   it('compiles domain: and domainis: as distinct lowercase predicates', () => {
     expect(plan('domain:UN.org domainis:un.org').clauses.map((c) => c.anyOf[0])).toEqual([
       { kind: 'domain', domain: 'un.org' },

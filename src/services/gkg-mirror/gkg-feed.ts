@@ -12,7 +12,12 @@
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { crc32, inflateRaw } from 'node:zlib';
-import { type GkgArticleRow, type GkgFeed, reverseDomain } from './gkg-mirror-schema.js';
+import {
+  articleDomain,
+  type GkgArticleRow,
+  type GkgFeed,
+  reverseDomain,
+} from './gkg-mirror-schema.js';
 
 /** Both feeds, in the order a slot's files are fetched. */
 export const GKG_FEEDS = ['english', 'translation'] as const satisfies readonly GkgFeed[];
@@ -475,7 +480,8 @@ function mapGkgColumns(
   const url = col(COL.documentIdentifier).trim();
   const date = col(COL.date);
   if (!url || parseGkgSlot(date) === undefined) return;
-  const domain = col(COL.sourceCommonName).trim().toLowerCase();
+  const commonName = col(COL.sourceCommonName).trim().toLowerCase();
+  const domain = articleDomain(url, commonName);
   const toneText = col(COL.tone);
   const comma = toneText.indexOf(',');
   const tone = Number.parseFloat(comma === -1 ? toneText : toneText.slice(0, comma));
@@ -496,7 +502,7 @@ function mapGkgColumns(
         .split(';')
         .map((entry) => entry.split('#')[1] ?? ''),
     ).join('; '),
-    source_country: domain ? sourceCountry(domain) : null,
+    source_country: commonName ? sourceCountry(commonName) : null,
     image: image || null,
   };
 }

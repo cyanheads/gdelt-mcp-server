@@ -22,6 +22,8 @@ const DOC_COUNTRIES: ReadonlyArray<{
   fips: string;
   name: string;
   aliases?: readonly string[];
+  /** DOC names a different country, or omits this domain-file code entirely (null). */
+  conflictingLookupName?: string | null;
 }> = [
   { fips: 'AF', name: 'Afghanistan' },
   { fips: 'AX', name: 'Akrotiri Sovereign Base Area' },
@@ -123,7 +125,7 @@ const DOC_COUNTRIES: ReadonlyArray<{
   { fips: 'GQ', name: 'Guam' },
   { fips: 'GT', name: 'Guatemala' },
   { fips: 'GK', name: 'Guernsey' },
-  { fips: 'GV', name: 'Guinea', aliases: ['Equatorial Guinea'] },
+  { fips: 'GV', name: 'Guinea', conflictingLookupName: 'Equatorial Guinea' },
   { fips: 'PU', name: 'Guinea-Bissau' },
   { fips: 'GY', name: 'Guyana' },
   { fips: 'HA', name: 'Haiti' },
@@ -241,11 +243,11 @@ const DOC_COUNTRIES: ReadonlyArray<{
   { fips: 'SA', name: 'Saudi Arabia' },
   { fips: 'SG', name: 'Senegal' },
   { fips: 'RI', name: 'Serbia' },
-  { fips: 'RB', name: 'Serbia' },
+  { fips: 'RB', name: 'Serbia', conflictingLookupName: null },
   { fips: 'SE', name: 'Seychelles' },
   { fips: 'SL', name: 'Sierra Leone' },
   { fips: 'SN', name: 'Singapore' },
-  { fips: 'LO', name: 'Slovak Republic', aliases: ['Czechoslovakia'] },
+  { fips: 'LO', name: 'Slovak Republic', conflictingLookupName: 'Czechoslovakia' },
   { fips: 'SI', name: 'Slovenia' },
   { fips: 'BP', name: 'Solomon Islands' },
   { fips: 'SO', name: 'Somalia' },
@@ -305,12 +307,14 @@ function nameKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z]/g, '');
 }
 
-const nameByFips = new Map<string, string>(DOC_COUNTRIES.map((c) => [c.fips, c.name]));
+const countryByFips = new Map(DOC_COUNTRIES.map((c) => [c.fips, c]));
 
 /** Every code each name or alias stands for, in table order. */
 const fipsByName = new Map<string, string[]>();
 for (const c of DOC_COUNTRIES) {
-  for (const name of [c.name, ...(c.aliases ?? [])]) {
+  const names = [c.name, ...(c.aliases ?? [])];
+  if (c.conflictingLookupName) names.push(c.conflictingLookupName);
+  for (const name of names) {
     const key = nameKey(name);
     fipsByName.set(key, [...(fipsByName.get(key) ?? []), c.fips]);
   }
@@ -327,14 +331,19 @@ export function resolveDocCountry(value: string): string | undefined {
   if (!COUNTRY_VALUE.test(value)) return;
   if (value.length === 2) {
     const fips = value.toUpperCase();
-    return nameByFips.has(fips) ? fips : undefined;
+    return countryByFips.has(fips) ? fips : undefined;
   }
   return fipsByName.get(nameKey(value))?.[0];
 }
 
 /** The display name of a FIPS code, or undefined for a code neither table names. */
 export function docCountryName(fips: string): string | undefined {
-  return nameByFips.get(fips);
+  return countryByFips.get(fips)?.name;
+}
+
+/** The conflicting DOC label, null for a mirror-only code, undefined for no known conflict. */
+export function conflictingDocCountryName(fips: string): string | null | undefined {
+  return countryByFips.get(fips)?.conflictingLookupName;
 }
 
 /**

@@ -61,8 +61,9 @@ export type SerializedError = {
 
 type GkgMirrorLogLevel = 'debug' | 'info' | 'notice' | 'warning' | 'error';
 
-/** Worker → main thread. `ready` or `start_failed` comes first, once. */
+/** Worker → main thread. Only an upgrade notice may precede `ready` or `start_failed`. */
 export type GkgMirrorWorkerMessage =
+  | { type: 'upgrading' }
   | { type: 'ready' }
   | { type: 'start_failed'; error: SerializedError }
   | { type: 'reply'; id: number; ok: true; value: GkgMirrorWorkerReplies[GkgMirrorWorkerOp] }
@@ -85,7 +86,12 @@ export async function serveGkgMirrorWorker(
 ): Promise<void> {
   const post = (message: GkgMirrorWorkerMessage) => port.postMessage(message);
   const logger = relayLogger(post);
-  const mirror = createGkgMirror({ ...data, transport, logger });
+  const mirror = createGkgMirror({
+    ...data,
+    transport,
+    logger,
+    onUpgrade: () => post({ type: 'upgrading' }),
+  });
 
   let db: SqliteHandle;
   try {

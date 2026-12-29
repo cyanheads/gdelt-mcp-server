@@ -76,7 +76,7 @@ async function prepareStore(
 /** Spawn the test worker on `path`; `mode` is read by the worker when it spawns. */
 async function startClient(path: string, mode?: GkgTestWorkerMode): Promise<GkgMirrorClient> {
   if (mode) vi.stubEnv('GKG_TEST_WORKER_MODE', mode);
-  const client = await GkgMirrorClient.start({ path, windowDays: 1 }, WORKER_URL);
+  const client = await GkgMirrorClient.start({ path, windowDays: 1 }, { workerUrl: WORKER_URL });
   onTestFinished(() => client.close());
   return client;
 }
@@ -295,7 +295,10 @@ describe('GkgMirrorClient', () => {
     const path = join(dir, 'notes.db');
     writeFileSync(path, 'Field notes, not a database.\n'.repeat(20));
 
-    const error = await GkgMirrorClient.start({ path, windowDays: 1 }, WORKER_URL).then(
+    const error = await GkgMirrorClient.start(
+      { path, windowDays: 1 },
+      { workerUrl: WORKER_URL },
+    ).then(
       () => undefined,
       (reason: unknown) => reason,
     );
@@ -317,7 +320,7 @@ describe('GkgMirrorClient', () => {
       vi.stubEnv('GKG_TEST_WORKER_MODE', 'no-driver' satisfies GkgTestWorkerMode);
 
       await expect(
-        GkgMirrorClient.start({ path: fixture.path, windowDays: 1 }, WORKER_URL),
+        GkgMirrorClient.start({ path: fixture.path, windowDays: 1 }, { workerUrl: WORKER_URL }),
       ).rejects.toMatchObject({ code: JsonRpcErrorCode.ConfigurationError });
     },
   );

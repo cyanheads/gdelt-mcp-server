@@ -112,6 +112,29 @@ describe('slots', () => {
 });
 
 describe('parseGkgFile', () => {
+  it.each([
+    ['https://WWW.News.Example.COM:8443/a', 'news.example.com'],
+    ['https://www2.example.com/', 'www2.example.com'],
+    ['http://www.www.example.com/', 'www.example.com'],
+    ['https://example.com:bad/', 'example.com'],
+    ['not a URL', 'example.com'],
+    ['mailto:desk@example.com', 'example.com'],
+  ])('keys %s by hostname and looks up country by common name', (url, domain) => {
+    const [line = ''] = readGkgFixture('english-rows.tsv').split('\n');
+    const fields = line.split('\t');
+    fields[3] = 'ExAmple.COM';
+    fields[4] = url;
+    const parsed = parseGkgFile(fields.join('\t'), (name) =>
+      name === 'example.com' ? 'IN' : null,
+    );
+    expect(parsed.rows[0]).toMatchObject({
+      url,
+      domain,
+      domain_rev: [...domain].reverse().join(''),
+      source_country: 'IN',
+    });
+  });
+
   it('maps an English row per the column table, with language eng', () => {
     const { rows, skipped } = parseGkgFile(readGkgFixture('english-rows.tsv'), (domain) =>
       domain === 'zimbabwestar.com' ? 'ZI' : null,

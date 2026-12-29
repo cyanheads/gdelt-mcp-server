@@ -12,7 +12,16 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type SqliteHandle, type SqlValue, sqliteMirrorStore } from '@cyanheads/mcp-ts-core/mirror';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+} from 'vitest';
 import { compileDocQuery } from '@/services/gkg-mirror/doc-query-compiler.js';
 import {
   executeMirrorRequest,
@@ -197,6 +206,32 @@ describe('executeMirrorRequest — coverage', () => {
       answeredStart: '2026-11-01T10:07:00Z',
       answeredEnd: '2026-11-01T11:44:59Z',
       missingSlots: 0,
+    });
+  });
+});
+
+describe('executeMirrorRequest — window edges between slots', () => {
+  it('answers a window in full when no slot separates its edges from coverage', async () => {
+    const fixture = await openGkgMirrorFixture();
+    onTestFinished(() => fixture.cleanup());
+    seedGkgBothFeeds(fixture.handle, gkgSlotsBetween(at('0000'), at('2345')));
+    const window = { startDatetime: '20261031234501', endDatetime: '20261101235959' };
+    const request: MirrorRequest = {
+      kind: 'timeline',
+      mode: 'timelinevolraw',
+      plan: plan('theme:TAX_FNCACT'),
+      window,
+    };
+    expect(answered(fixture, request).coverage).toEqual({
+      requestedStart: '2026-10-31T23:45:01Z',
+      requestedEnd: '2026-11-01T23:59:59Z',
+      answeredStart: '2026-10-31T23:45:01Z',
+      answeredEnd: '2026-11-01T23:59:59Z',
+      missingSlots: 0,
+    });
+    const late = { ...window, endDatetime: '20261102000000' };
+    expect(answered(fixture, { ...request, window: late }).coverage).toMatchObject({
+      answeredEnd: '2026-11-01T23:45:00Z',
     });
   });
 });
@@ -717,7 +752,49 @@ describe('executeMirrorRequest — tonechart', () => {
     await fixture.cleanup();
   });
 
-  it('bins tone truncated toward zero, newest first, and counts toneless matches in matched', () => {
+  it('puts fractional negatives in the bin below zero and retains raw tone ordering', async () => {
+    const sample = await openGkgMirrorFixture();
+    try {
+      seedGkgBothFeeds(sample.handle, [at('1100'), at('1115')]);
+      await seedGkgRows(
+        sample.store,
+        [-2.1, -3, -0.5, 0, 1.1, null, -2.8].map((tone, i) =>
+          gkgRow({
+            url: String(i),
+            date: i === 6 ? at('1115') : at('1100'),
+            domain: 'a.com',
+            tone,
+          }),
+        ),
+      );
+      const base = {
+        window: { startDatetime: at('1100'), endDatetime: at('1115') },
+        plan: plan('domain:a.com'),
+      };
+      const response = answered(sample, { ...base, kind: 'tonechart' });
+      expect(response.matched).toBe(7);
+      const bins = resultOf(response, 'tonechart').result;
+      expect(bins.map(({ bin, count }) => [bin, count])).toEqual([
+        [-3, 3],
+        [-1, 1],
+        [0, 1],
+        [1, 1],
+      ]);
+      expect(bins[0]?.articles.map((a) => a.url)).toEqual(['6', '1', '0']);
+      const sorted = answered(sample, {
+        ...base,
+        plan: plan('tone<-2.5'),
+        kind: 'artlist',
+        sort: 'toneAsc',
+        maxRecords: 10,
+      });
+      expect(resultOf(sorted, 'artlist').result.articles.map((a) => a.url)).toEqual(['1', '6']);
+    } finally {
+      await sample.cleanup();
+    }
+  });
+
+  it('floors tone, lists newest first, and counts toneless matches in matched', () => {
     const response = answered(fixture, {
       kind: 'tonechart',
       plan: plan('theme:TAX_FNCACT'),
@@ -725,16 +802,20 @@ describe('executeMirrorRequest — tonechart', () => {
     });
     const bins = resultOf(response, 'tonechart').result;
     expect(bins.map((b) => [b.bin, b.count])).toEqual([
-      [-24, 1],
+      [-25, 1],
+      [-2, 1],
       [-1, 2],
-      [0, 3],
+      [0, 2],
       [1, 1],
     ]);
-    expect(Object.is(bins[2]?.bin, 0)).toBe(true);
     expect(bins[2]?.articles).toEqual([
+      { url: 'u/neg-one', title: 'u/neg-one' },
+      { url: 'u/neg-half', title: 'u/neg-half' },
+    ]);
+    expect(Object.is(bins[3]?.bin, 0)).toBe(true);
+    expect(bins[3]?.articles).toEqual([
       { url: 'u/later-0.2', title: 'u/later-0.2' },
       { url: 'u/pos-0.4', title: 'u/pos-0.4' },
-      { url: 'u/neg-half', title: 'u/neg-half' },
     ]);
     expect(response.matched).toBe(8);
   });
@@ -1081,7 +1162,8 @@ describe('executeMirrorRequest — predicates', () => {
         tone: -6,
         language: 'eng',
         source_country: 'US',
-        themes: 'MANMADE_DISASTER TAX_DISEASE_COVID-19',
+        themes: 'MANMADE_DISASTER TAX_DISEASE_COVID-19 TAX_TERROR_GROUP_HARKATULJIHAD_AL-ISLAMI',
+        title: 'Early-warning report',
       }),
       row('u/catholicsun', {
         domain: 'catholicsun.org',
@@ -1093,7 +1175,8 @@ describe('executeMirrorRequest — predicates', () => {
         domain: 'unorg.com',
         tone: 0.5,
         language: 'spa',
-        themes: 'TAX_DISEASE_COVID 19 MANMADE_DISASTER_IMPLIED',
+        themes:
+          'TAX_DISEASE_COVID 19 MANMADE_DISASTER_IMPLIED TAX_TERROR_GROUP_HARKATULJIHAD_AL_ISLAMI',
       }),
       row('u/un-uk', {
         domain: 'un.org.uk',
@@ -1148,6 +1231,12 @@ describe('executeMirrorRequest — predicates', () => {
     ['theme:19', ['u/unorg']],
     ['theme:"TAX_DISEASE_COVID-19"', ['u/un']],
     ['theme:TAX_DISEASE_COVID--19', []],
+    ['theme:TAX_TERROR_GROUP_HARKATULJIHAD_AL-ISLAMI', ['u/un']],
+    ['theme:TAX_TERROR_GROUP_HARKATULJIHAD_AL_ISLAMI', ['u/unorg']],
+    ['(theme:TAX_DISEASE_COVID-19 OR theme:19)', ['u/un', 'u/unorg']],
+    ['theme:TAX_DISEASE_COVID-19 -theme:19', ['u/un']],
+    ['"early warning"', ['u/un']],
+    ['warning', ['u/un']],
     ['theme:TAX_DISEASE_HYDROPS_FETALIS_', []],
     ['theme:TAX_DISEASE_HYDROPS_FETALIS_-', ['u/un-uk']],
     ['theme:TAX_POLITICAL_PARTY_SOCIALIST_PARTY_-_DIFFERENT', ['u/null']],
@@ -1346,7 +1435,7 @@ describe('executeMirrorRequest — column predicates beside FTS membership', () 
   it('a language filter in the tone modes', () => {
     const query = 'theme:TAX_FNCACT sourcelang:deu';
     expect(bins(query)).toEqual([
-      [-2, 1],
+      [-3, 1],
       [3, 1],
     ]);
     expect(
@@ -1363,7 +1452,7 @@ describe('executeMirrorRequest — column predicates beside FTS membership', () 
   it('an OR group mixing FTS and a domain beside an excluded language', () => {
     const query = '(theme:TAX_FNCACT OR domainis:x.de) -sourcelang:eng';
     expect(bins(query)).toEqual([
-      [-2, 1],
+      [-3, 1],
       [0, 1],
       [3, 1],
     ]);
@@ -1455,6 +1544,26 @@ describe('executeMirrorRequest — access path to gkg_articles', () => {
     );
   }
 
+  it.each([
+    'theme:TAX_FNCACT',
+    'theme:TAX_DISEASE_COVID-19',
+    '(theme:TAX_DISEASE_COVID-19 OR theme:19)',
+  ])('uses covering date indexes for %s counts and aggregates', (query) => {
+    const request = { window, plan: plan(query) };
+    for (const [kind, index] of [
+      [{ kind: 'artlist', maxRecords: 5, sort: 'dateDesc' }, 'date'],
+      [{ kind: 'timeline', mode: 'timelinevolraw' }, 'date'],
+      [{ kind: 'timeline', mode: 'timelinetone' }, 'date_tone'],
+      [{ kind: 'breakdown', mode: 'timelinelang' }, 'date_language'],
+      [{ kind: 'breakdown', mode: 'timelinesourcecountry' }, 'date_source_country'],
+    ] as const) {
+      const reads = articleAccesses({ ...kind, ...request });
+      expect(reads[0], JSON.stringify(kind)).toContain(
+        `USING COVERING INDEX gkg_articles_${index}_idx`,
+      );
+    }
+  });
+
   it('bounds the scan by the requested dates even with a gap in the ledger', () => {
     seedGkgBothFeeds(fixture.handle, [at('1145')]);
     const reads = articleAccesses({
@@ -1487,6 +1596,83 @@ describe('executeMirrorRequest — access path to gkg_articles', () => {
 // ─── Store schema ─────────────────────────────────────────────────────────────
 
 describe('gkg mirror store schema', () => {
+  it('upgrades v1 domains in place and keeps exact themes across writes and reopen', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'gkg-mirror-upgrade-'));
+    let upgrades = 0;
+    const spec = buildGkgMirrorStoreSpec(join(dir, 'gkg.db'), () => {
+      upgrades++;
+    });
+    const old = sqliteMirrorStore({
+      ...spec,
+      version: 1,
+      migrations: spec.migrations!.slice(0, 1),
+    });
+    const upgraded = sqliteMirrorStore(spec);
+    const reopened = sqliteMirrorStore(spec);
+    const url = 'https://WWW.News.Example.com:8443/report';
+    const base = { date: at('1100'), domain: 'example.com', source_country: 'IN' };
+    const score = (db: SqliteHandle) =>
+      db
+        .prepare(
+          "SELECT rowid, bm25(gkg_articles_fts) AS score FROM gkg_articles_fts WHERE gkg_articles_fts MATCH 'title:warning'",
+        )
+        .get();
+    const articles = (db: SqliteHandle, query: string) => {
+      const result = executeMirrorRequest(db, {
+        plan: plan(query),
+        kind: 'artlist',
+        maxRecords: 10,
+        sort: 'dateDesc',
+        window: { startDatetime: at('1100'), endDatetime: at('1100') },
+      });
+      if (result.outcome !== 'answered') throw new Error(result.outcome);
+      return resultOf(result, 'artlist').result.articles;
+    };
+    try {
+      await seedGkgRows(old, [
+        gkgRow({ ...base, url, themes: 'A-B', title: 'Early-warning' }),
+        gkgRow({ ...base, url: 'https://www.example.com/2', themes: 'A B' }),
+        gkgRow({ ...base, url: 'broken', themes: 'A--B' }),
+      ]);
+      const before = await old.raw();
+      seedGkgBothFeeds(before, [at('1100')]);
+      const rank = score(before);
+      expect(rank).toBeDefined();
+      await old.close();
+      const db = await upgraded.raw();
+      expect(upgrades).toBe(1);
+      expect(score(db)).toEqual(rank);
+      expect(articles(db, 'domain:example.com')).toHaveLength(3);
+      expect(articles(db, 'domainis:example.com')).toHaveLength(2);
+      for (const query of [
+        'domain:news.example.com',
+        'domainis:news.example.com',
+        '(domainis:news.example.com OR theme:A) -theme:B',
+        'theme:A-B',
+      ]) {
+        expect(articles(db, query)).toMatchObject([
+          { url, domain: 'news.example.com', sourcecountry: 'India' },
+        ]);
+      }
+      expect(articles(db, 'theme:A--B')).toMatchObject([{ url: 'broken' }]);
+      await upgraded.applyBatch(
+        [gkgRow({ ...base, url, domain: 'news.example.com', themes: 'A B' })],
+        ['broken'],
+      );
+      await upgraded.close();
+      const after = await reopened.raw();
+      expect(upgrades).toBe(1);
+      expect(articles(after, 'theme:A-B')).toEqual([]);
+      expect(articles(after, 'theme:A--B')).toEqual([]);
+      expect(articles(after, 'theme:A')).toHaveLength(2);
+      expect(articles(after, 'domain:news.example.com')).toMatchObject([{ url }]);
+      expect((await reopened.integrityCheck()).ok).toBe(true);
+    } finally {
+      await Promise.all([old.close(), upgraded.close(), reopened.close()]);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('adds the (date, tone) index to a store built before it was declared', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'gkg-mirror-upgrade-'));
     const path = join(dir, 'gkg-mirror.db');
@@ -1496,7 +1682,9 @@ describe('gkg mirror store schema', () => {
         .all()
         .map((row) => row.name);
     try {
-      const spec = buildGkgMirrorStoreSpec(path);
+      const spec = buildGkgMirrorStoreSpec(path, () => {
+        throw new Error('Creating an empty store should not signal an upgrade');
+      });
       const before = sqliteMirrorStore({
         ...spec,
         indexes: (spec.indexes ?? []).filter((index) => index.columns.join(',') !== 'date,tone'),
@@ -1526,7 +1714,7 @@ describe('gkg mirror store schema', () => {
           response.answer.kind === 'tonechart' &&
           response.answer.result.map((b) => [b.bin, b.count]),
       ).toEqual([
-        [-1, 1],
+        [-2, 1],
         [2, 1],
       ]);
       await after.close();

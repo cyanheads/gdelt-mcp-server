@@ -21,7 +21,12 @@ import type { Article } from '../gdelt/types.js';
 import { docCountryName } from './countries.js';
 import { type FtsPredicate, ftsMatchText, isFtsPredicate } from './doc-query-compiler.js';
 import { GKG_SLOT_MS, gkgSlotFromMs } from './gkg-feed.js';
-import { GKG_ARTICLES_FTS, GKG_ARTICLES_TABLE, reverseDomain } from './gkg-mirror-schema.js';
+import {
+  GKG_ARTICLES_FTS,
+  GKG_ARTICLES_TABLE,
+  GKG_SPLIT_THEMES,
+  reverseDomain,
+} from './gkg-mirror-schema.js';
 import { docLanguageName } from './languages.js';
 import type {
   MirrorCoverage,
@@ -177,8 +182,10 @@ function resolveCoverage(
     };
   }
 
-  const start = gkgSlotFromMs(Math.max(toMs(window.startDatetime), toMs(oldest)));
-  const end = gkgSlotFromMs(Math.min(toMs(window.endDatetime), toMs(newest)));
+  // An edge between slots, 23:59:59 after the 23:45 slot, leaves nothing out.
+  const { first, last } = slotSpan(window.startDatetime, window.endDatetime);
+  const start = first < toMs(oldest) ? oldest : window.startDatetime;
+  const end = last > toMs(newest) ? newest : window.endDatetime;
   return {
     start,
     end,
@@ -265,9 +272,36 @@ function ftsSubquery(match: string, rowids: RowidRange): Sql {
 }
 
 /**
+ * A hyphenated ID can only occur in the partial index. For plain IDs, exclude FTS hits in
+ * that index when only a fragment matched. Thus COVID 19 and COVID-19 stay distinct without
+ * reading the article table, including when the same article lists both.
+ */
+function themeMembership(
+  themes: Extract<MirrorPredicate, { kind: 'theme' }>[],
+  split: boolean,
+  rowids: RowidRange,
+  window: Answered,
+): Sql {
+  const exact = themes.map(() => "instr(' ' || themes || ' ', ?) > 0").join(' OR ');
+  const subset = `SELECT rowid FROM gkg_articles INDEXED BY gkg_split_themes WHERE ${GKG_SPLIT_THEMES} AND date BETWEEN ? AND ? AND rowid BETWEEN ? AND ? AND`;
+  const params = [
+    window.start,
+    window.end,
+    rowids.lo,
+    rowids.hi,
+    ...themes.map(({ theme }) => ` ${theme} `),
+  ];
+  if (split) return { sql: `+a.rowid IN (${subset} (${exact}))`, params };
+  const sub = ftsSubquery(themes.map(ftsMatchText).join(' OR '), rowids);
+  return {
+    sql: `(+a.rowid IN (${sub.sql}) AND +a.rowid NOT IN (${subset} NOT (${exact})))`,
+    params: [...sub.params, ...params],
+  };
+}
+
+/**
  * The plan as SQL conditions over `a` (`gkg_articles`), ANDed. Keyword-only clauses merge into one
- * FTS5 query. Theme IDs need an exact check before combining them with other predicates: FTS5
- * reads TAX_DISEASE_COVID-19 as two tokens, just like two adjacent IDs separated by a space.
+ * FTS5 query.
  *
  * FTS membership is written `+a.rowid IN (…)`. The unary `+` keeps SQLite from driving the scan
  * by the FTS rowids, which looks up the table row of every match — most of a 2 GB table on a
@@ -275,7 +309,7 @@ function ftsSubquery(match: string, rowids: RowidRange): Sql {
  * against the FTS rowids (materialized once per statement), and reads the table only for the
  * columns no index covers, after the membership test has passed.
  */
-function planSql(plan: MirrorQueryPlan, rowids: RowidRange): Sql[] {
+function planSql(plan: MirrorQueryPlan, rowids: RowidRange, window: Answered): Sql[] {
   const fragments: Sql[] = [];
   const positive: string[] = [];
   const excluded: string[] = [];
@@ -292,13 +326,8 @@ function planSql(plan: MirrorQueryPlan, rowids: RowidRange): Sql[] {
       parts.push({ sql: `+a.rowid IN (${sub.sql})`, params: sub.params });
     }
     const themes = clause.anyOf.filter((p) => p.kind === 'theme');
-    if (themes.length > 0) {
-      const sub = ftsSubquery(themes.map(ftsMatchText).join(' OR '), rowids);
-      const exact = themes.map(() => "instr(' ' || a.themes || ' ', ?) > 0").join(' OR ');
-      parts.push({
-        sql: `(+a.rowid IN (${sub.sql}) AND (${exact}))`,
-        params: [...sub.params, ...themes.map(({ theme }) => ` ${theme} `)],
-      });
+    for (const [split, group] of Map.groupBy(themes, (p) => p.theme.includes('-'))) {
+      parts.push(themeMembership(group, split, rowids, window));
     }
     for (const predicate of clause.anyOf) {
       if (!isFtsPredicate(predicate)) parts.push(columnPredicateSql(predicate));
@@ -332,8 +361,8 @@ function windowSql({ start, end, coverage }: Answered): Sql {
 }
 
 /** Rows of the answered window that match the plan. */
-function matchSql(plan: MirrorQueryPlan, window: Sql, rowids: RowidRange): Sql {
-  const fragments = [window, ...planSql(plan, rowids)];
+function matchSql(plan: MirrorQueryPlan, window: Sql, rowids: RowidRange, answered: Answered): Sql {
+  const fragments = [window, ...planSql(plan, rowids, answered)];
   return {
     sql: fragments.map((f) => f.sql).join(' AND '),
     params: fragments.flatMap((f) => f.params),
@@ -558,7 +587,8 @@ function volumeTimeline(
 }
 
 function toneChart(ctx: Context): ModeAnswer {
-  const binSql = 'CAST(a.tone AS INTEGER)';
+  // SQLite's optional math functions may be absent. CAST alone truncates toward zero.
+  const binSql = 'CAST(a.tone AS INTEGER) - (a.tone < CAST(a.tone AS INTEGER))';
   const rows = ctx.db
     .prepare<{ bin: number | null; n: number }>(
       `SELECT ${binSql} AS bin, count(*) AS n FROM ${GKG_ARTICLES_TABLE} a WHERE ${ctx.where.sql} GROUP BY bin ORDER BY bin`,
@@ -737,7 +767,7 @@ export function executeMirrorRequest(db: SqliteHandle, req: MirrorRequest): Mirr
     answered,
     rowids,
     window,
-    where: matchSql(req.plan, window, rowids),
+    where: matchSql(req.plan, window, rowids, answered),
     buckets: bucketer(bucketStep(req.window)),
   };
 

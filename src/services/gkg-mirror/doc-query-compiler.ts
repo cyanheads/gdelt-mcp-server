@@ -102,7 +102,8 @@ function compileOperator(name: string, value: string): MirrorPredicate | { detai
     }
     case 'domain':
     case 'domainis': {
-      const domain = value.toLowerCase();
+      // Stored hosts carry no leading www. (articleDomain), so a filter that keeps it matches nothing.
+      const domain = value.toLowerCase().replace(/^www\.(?=[^.]+\.)/, '');
       return DOMAIN_VALUE.test(domain) && ALPHANUMERIC.test(domain)
         ? { kind: name, domain }
         : { detail: `${name}: takes a domain name such as cnn.com.` };

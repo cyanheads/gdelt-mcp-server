@@ -20,10 +20,12 @@ export const GKG_KEYWORD_COLUMNS = ['title', 'persons', 'organizations', 'locati
 const GKG_FTS_COLUMNS = [...GKG_KEYWORD_COLUMNS, 'themes'] as const;
 
 /**
- * Underscores keep TAX_FNCACT_PRESIDENT one token. Hyphens still split words in article text,
- * so theme queries check the complete ID in the stored list after the index lookup.
+ * Underscores keep TAX_FNCACT_PRESIDENT one token. Hyphens still split words in article text.
  */
 const GKG_FTS_TOKENIZER = "unicode61 remove_diacritics 2 tokenchars '_'";
+
+/** Only hyphens in GKG IDs split FTS tokens. SQLite must see this same predicate to use the partial index. */
+export const GKG_SPLIT_THEMES = "instr(themes, '-') > 0";
 
 /** The two GKG feeds the mirror ingests. */
 export type GkgFeed = 'english' | 'translation';
@@ -44,8 +46,7 @@ export type GkgSlotStatus = 'ingested' | 'gap';
  * - `themes` is the deduplicated theme IDs joined by single spaces; `persons`,
  *   `organizations`, and `locations` (location names only) are deduplicated names joined by
  *   `'; '`. Empty lists are `''`.
- * - `source_country` is the FIPS code from `gkg_domain_country` for `domain`, or null when the
- *   domain is not listed.
+ * - `source_country` is the FIPS code for GKG's source common name, or null when unlisted.
  * - `image` is `V2.1SHARINGIMAGE`, or null when empty.
  */
 export type GkgArticleRow = {
@@ -67,6 +68,13 @@ export type GkgArticleRow = {
 /** Reverse a lowercase domain character by character: `un.org` → `gro.nu`. */
 export function reverseDomain(domain: string): string {
   return [...domain].reverse().join('');
+}
+
+/** Keep outlet subdomains. A missing or malformed host leaves the source common name in place. */
+export function articleDomain(url: string, commonName: string): string {
+  const host = URL.parse(url)?.hostname.toLowerCase();
+  if (!host) return commonName;
+  return host.startsWith('www.') ? host.slice(4) : host;
 }
 
 /**
@@ -99,6 +107,44 @@ CREATE INDEX IF NOT EXISTS gkg_domain_country_fips_idx ON gkg_domain_country(fip
 };
 
 /**
+ * Skip canonical HTTP(S) hosts in SQLite. Parse the remaining URLs in rowid order in bounded
+ * batches, leaving URL keys, ledger, countries and indexed text intact. The framework guards
+ * the FTS update trigger against changes to columns outside the index.
+ */
+function articleHostsAndThemes(onUpgrade?: () => void): Migration {
+  return {
+    version: 2,
+    up(db) {
+      if (onUpgrade && db.prepare('SELECT 1 FROM gkg_articles LIMIT 1').get()) onUpgrade();
+      const candidates = db.prepare<{ rowid: number; url: string; domain: string }>(`
+      SELECT rowid, url, domain FROM gkg_articles WHERE rowid > ? AND NOT (
+        domain GLOB '*[a-z]' AND domain NOT GLOB '*[^a-z0-9.-]*' AND domain NOT GLOB 'www.*'
+        AND (instr(url, 'https://www.' || domain || '/') = 1
+          OR instr(url, 'https://' || domain || '/') = 1
+          OR instr(url, 'http://www.' || domain || '/') = 1
+          OR instr(url, 'http://' || domain || '/') = 1)
+      ) ORDER BY rowid LIMIT 1024`);
+      const update = db.prepare(
+        'UPDATE gkg_articles SET domain = ?, domain_rev = ? WHERE rowid = ?',
+      );
+      let last = 0;
+      for (;;) {
+        const rows = candidates.all(last);
+        if (!rows.length) break;
+        for (const row of rows) {
+          const domain = articleDomain(row.url, row.domain);
+          if (domain !== row.domain) update.run(domain, reverseDomain(domain), row.rowid);
+          last = row.rowid;
+        }
+      }
+      db.exec(
+        `CREATE INDEX gkg_split_themes ON gkg_articles(date, themes) WHERE ${GKG_SPLIT_THEMES}`,
+      );
+    },
+  };
+}
+
+/**
  * Store spec for `sqliteMirrorStore`, rooted at the operator's `GDELT_MIRROR_PATH`.
  *
  * Each `date`-leading index covers one family of DOC modes, so a query over a broad match reads
@@ -107,7 +153,10 @@ CREATE INDEX IF NOT EXISTS gkg_domain_country_fips_idx ON gkg_domain_country(fip
  * `(date, tone)` the tone timeline and histogram. The framework creates a missing index on open,
  * so a store built before one was declared gains it on its next start.
  */
-export function buildGkgMirrorStoreSpec(path: string): SqliteMirrorStoreSpec {
+export function buildGkgMirrorStoreSpec(
+  path: string,
+  onUpgrade?: () => void,
+): SqliteMirrorStoreSpec {
   return {
     path,
     table: GKG_ARTICLES_TABLE,
@@ -136,7 +185,7 @@ export function buildGkgMirrorStoreSpec(path: string): SqliteMirrorStoreSpec {
       { columns: ['date', 'tone'] },
       { columns: ['domain_rev', 'date'] },
     ],
-    version: 1,
-    migrations: [auxiliaryTables],
+    version: 2,
+    migrations: [auxiliaryTables, articleHostsAndThemes(onUpgrade)],
   };
 }
