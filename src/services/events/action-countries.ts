@@ -89,7 +89,7 @@ export function resolveActionCountry(value: string): readonly string[] | undefin
   const key = plain
     .toLowerCase()
     .replace(/^the\s+/, '')
-    .replace(/^st\b/, 'saint')
+    .replace(/^st\b(?!$)/, 'saint')
     .replaceAll('&', 'and')
     .replace(/[^a-z]/g, '');
   const written = WRITTEN_FORMS.get(key);

@@ -291,6 +291,7 @@ describe('gdelt_search_events', () => {
     ["Côte d'Ivoire", 'IV'],
     ['Trinidad & Tobago', 'TD'],
     ['St. Lucia', 'ST'],
+    ['ST', 'ST'],
     ['Falkland Islands', 'FK'],
     ['Cabo Verde', 'CV'],
     ['Republic of Korea', 'KS'],
