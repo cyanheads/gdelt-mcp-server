@@ -1,6 +1,7 @@
 /**
  * @fileoverview Read GDELT 2.0 export rows. Rank by initial mentions while retaining
- * only row references into the compressed archives until the page is known.
+ * only row references into the compressed archives until the page is known. A field split from
+ * a decoded export can keep that whole export's text alive, so nothing retained holds one.
  * @module services/events/event-rows
  */
 
@@ -86,7 +87,8 @@ function matches(row: Row, filters: EventFilters) {
   return !actor || row[6].toLowerCase().includes(actor) || row[16].toLowerCase().includes(actor);
 }
 
-type Match = { id: string; mentions: number | undefined; file: Archive; index: number };
+/** `id` only breaks ranking ties. The page reads the reported ID from the archive again. */
+type Match = { id: number; mentions: number | undefined; file: Archive; index: number };
 type Place = { geo: ReturnType<typeof location>; count: number };
 
 function compare(a: string, b: string) {
@@ -96,8 +98,7 @@ function compare(a: string, b: string) {
 function rank(a: Match, b: Match) {
   return (
     (b.mentions ?? -1) - (a.mentions ?? -1) ||
-    a.id.length - b.id.length ||
-    compare(a.id, b.id) ||
+    a.id - b.id ||
     compare(a.file.slot, b.file.slot) ||
     compare(a.file.feed, b.file.feed) ||
     a.index - b.index
@@ -133,7 +134,7 @@ export class EventRows {
       if (!fields[1] || !filters.countries.has(fields[1])) continue;
       const row = columns(line);
       if (!matches(row, filters)) continue;
-      accepted.push([{ id: row[0], mentions: numeric(row[31]), file, index }, row]);
+      accepted.push([{ id: Number(row[0]), mentions: numeric(row[31]), file, index }, row]);
     }
     for (const [match, row] of accepted) {
       this.#matches.push(match);
@@ -142,7 +143,7 @@ export class EventRows {
       const current = this.#places.get(key);
       // Prefer a named feature. Break even equal-label ties on the remaining geography
       // so the representative never depends on which download finished first.
-      if (!current) this.#places.set(key, { geo, count: 1 });
+      if (!current) this.#places.set(key, { geo: structuredClone(geo), count: 1 });
       else {
         current.count++;
         if (
@@ -150,7 +151,7 @@ export class EventRows {
             ? geo.place
             : JSON.stringify(geo) < JSON.stringify(current.geo)
         )
-          current.geo = geo;
+          current.geo = structuredClone(geo);
       }
     }
     return accepted.length;
