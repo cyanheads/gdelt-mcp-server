@@ -117,7 +117,7 @@ describe('public rate-limit retryability', () => {
       data: {
         reason: 'gdelt_rate_limited',
         retryable: true,
-        ...(status === 429 ? { body, responseBody: body, retryAfter: '12' } : {}),
+        ...(status === 429 ? { body, responseBody: body, retryAfter: 12 } : {}),
         recovery: { hint: expect.stringMatching(/back off/i) },
       },
     });
