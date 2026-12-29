@@ -21,6 +21,7 @@ import {
   renderContinuationWindows,
   resolveEffectiveWindow,
 } from '../date-range.js';
+import { DOC_NOTICE_NOTE, docQueryInputSchema, publishDocNotice } from '../doc-notice.js';
 import {
   clampToCap,
   countInputSchema,
@@ -35,17 +36,11 @@ import {
   renderNotice,
   renderQueryEcho,
 } from '../markdown-escape.js';
-import {
-  effectiveQuerySchema,
-  GROUPED_QUERY_NOTE,
-  queryInputSchema,
-  resolveEffectiveQuery,
-} from '../query-input.js';
+import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
 import {
   DOC_EMPTY_RETRY_NOTE,
   docProvenanceEnrichment,
   docProvenanceTrailer,
-  mirrorAnswerNotice,
   mirrorRoutingNote,
 } from '../source-provenance.js';
 import {
@@ -111,7 +106,7 @@ function articleTimespanClamp(input: {
 
 export const gdeltSearchArticles = tool('gdelt_search_articles', {
   title: 'Search GDELT Articles',
-  description: `Search the last 3 months of global news coverage (65+ languages) using the GDELT DOC API. Fetches up to 250 articles with URL, title, source domain, language, country, the date GDELT saw each one, and social image URL, and returns every fetched article inside the requested window. Query supports full GDELT syntax: phrases ("bird flu"), boolean OR ((flu OR pandemic)), source country (sourcecountry:china), source language (sourcelang:spanish), domain (domain:who.int), GKG theme (theme:TAX_DISEASE_OUTBREAK — find identifiers with gdelt_search_themes), tone filter (tone<-5 for negative), proximity (near20:"flu virus"), and repeat (repeat3:"outbreak"). 250 is a hard per-call ceiling and GDELT offers no cursor: when a query fills it, re-query narrower startDatetime/endDatetime windows — the response hands back the exact windows to use where narrower ones exist. Note: this API covers only the most recent 3 months — use gdelt_search_tv for historical TV transcripts back to 2009.${mirrorRoutingNote(true)}`,
+  description: `Search the last 3 months of global news coverage (65+ languages) using the GDELT DOC API. Fetches up to 250 articles with URL, title, source domain, language, country, the date GDELT saw each one, and social image URL, and returns every fetched article inside the requested window. Query supports full GDELT syntax: phrases ("bird flu"), boolean OR ((flu OR pandemic)), source country (sourcecountry:china), source language (sourcelang:spanish), domain (domain:who.int), GKG theme (theme:TAX_DISEASE_OUTBREAK — find identifiers with gdelt_search_themes), tone filter (tone<-5 for negative), proximity (near20:"flu virus"), and repeat (repeat3:"outbreak"). 250 is a hard per-call ceiling and GDELT offers no cursor: when a query fills it, re-query narrower startDatetime/endDatetime windows — the response hands back the exact windows to use where narrower ones exist. For sample links from older dates, use gdelt_get_coverage_timeline with explicit dates and mode "volume_with_articles". For historical TV transcripts back to 2009, use gdelt_search_tv.${mirrorRoutingNote(true)}`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   errors: [
@@ -150,14 +145,14 @@ export const gdeltSearchArticles = tool('gdelt_search_articles', {
 
   input: z
     .object({
-      query: queryInputSchema(
+      query: docQueryInputSchema(
         'Search query. Supports GDELT operators: phrases ("bird flu"), boolean OR ((flu OR pandemic)), sourcecountry:china, sourcelang:spanish, domain:who.int, theme:TAX_DISEASE_OUTBREAK (GKG theme identifiers come from gdelt_search_themes), tone<-5, near20:"flu virus", repeat3:"outbreak".',
       ),
       timespan: z
         .string()
         .optional()
         .describe(
-          'Time window relative to now, a number followed by its unit, minimum "15min"; other examples: "24h", "7d", "1m". Ignored when startDatetime/endDatetime are set. Article search reaches back 3 months, the full DOC API window: a longer timespan is sent as given and runs on 3 months, disclosed in windowClamp. Defaults to the full 3-month window.',
+          'Time window relative to now, a number followed by its unit, minimum "15min"; other examples: "24h", "7d", "1m". Ignored when startDatetime/endDatetime are set. Article search reaches back 3 months: a longer timespan is sent as given and runs on 3 months, disclosed in windowClamp. Defaults to the full 3-month window.',
         ),
       startDatetime: z
         .string()
@@ -203,7 +198,7 @@ export const gdeltSearchArticles = tool('gdelt_search_articles', {
       .string()
       .optional()
       .describe(
-        `Guidance on an incomplete or empty result. ${GROUPED_QUERY_NOTE} When no articles matched, how to broaden the query or window. When GDELT returned articles dated outside an explicit startDatetime/endDatetime window, how many were dropped. When the maxRecords cap was reached, raise maxRecords below the 250 ceiling or, at it, narrow the date window, or the query where no narrower window helps. When the server's local GKG mirror answered (source: gkg_mirror), why, and how its answer differs from the DOC API's. Absent when the query ran as given, a non-empty result set from the DOC API is below the cap, and no article was dropped as out of window.`,
+        `Guidance when no articles matched, how many out-of-window articles were dropped, and how to continue past the cap. ${GROUPED_QUERY_NOTE} ${DOC_NOTICE_NOTE} On a mirror answer, why it was used and how it differs from DOC. Absent when the query ran as given without a recognized country code, a non-empty result set from the DOC API is below the cap, and no article was dropped as out of window.`,
       ),
     continuationWindows: z
       .array(
@@ -294,7 +289,9 @@ export const gdeltSearchArticles = tool('gdelt_search_articles', {
     const notices: string[] = groupedNotice ? [groupedNotice] : [];
     if (upstream.length === 0) {
       notices.push(
-        `No articles matched ${quoteText(query)}.${describeResolvedTimespan(searched)} ${broaden}`,
+        standIn?.partial
+          ? `No articles matched ${quoteText(query)} in the searched portion. Broaden the query, remove operators, or try synonym terms.`
+          : `No articles matched ${quoteText(query)}.${describeResolvedTimespan(searched)} ${broaden}`,
       );
       if (!standIn) notices.push(DOC_EMPTY_RETRY_NOTE);
     } else if (capHit) {
@@ -325,8 +322,7 @@ export const gdeltSearchArticles = tool('gdelt_search_articles', {
       if (fetched.length === 0)
         notices.push(`No returned article is dated inside the window. ${broaden}`);
     }
-    if (standIn) notices.push(mirrorAnswerNotice(standIn));
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    await publishDocNotice(ctx, query, notices, standIn, upstream.length === 0);
 
     ctx.log.info('gdelt_search_articles completed', {
       fetched: fetched.length,

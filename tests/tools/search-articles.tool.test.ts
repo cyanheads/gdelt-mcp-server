@@ -34,6 +34,7 @@ import {
   OVERLOAD_RETRY_SENTENCE,
   PARTIAL_COVERAGE,
   PARTIAL_COVERAGE_LINE,
+  PARTIAL_NOTICE,
   RATE_LIMIT_HINT,
   ROUTED_WINDOW,
   refusedAttemptsLines,
@@ -199,12 +200,11 @@ describe('gdeltSearchArticles', () => {
     });
 
     /**
-     * The drop notice fires on an uncut page too, and a mirror answer always carries one, so the
-     * absence condition names both.
+     * Country and drop notices also appear on an uncut page. A mirror answer always carries one.
      */
     it('counts an out-of-window drop and a mirror answer among the cases the notice is present for', () => {
       expect(gdeltSearchArticles.enrichment?.notice?.description).toMatch(
-        /Absent when the query ran as given, a non-empty result set from the DOC API is below the cap, and no article was dropped as out of window\.$/,
+        /Absent when the query ran as given without a recognized country code, a non-empty result set from the DOC API is below the cap, and no article was dropped as out of window\.$/,
       );
     });
   });
@@ -923,7 +923,7 @@ describe('gdelt_search_articles DOC source routing', () => {
 
     const result = await runToolContract(gdeltSearchArticles, INPUT);
 
-    const mirrorNotice = `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toEqual({
       articles: [MIRROR_ARTICLE],
@@ -953,7 +953,7 @@ describe('gdelt_search_articles DOC source routing', () => {
 
     const result = await runToolContract(gdeltSearchArticles, INPUT);
 
-    const mirrorNotice = `${EMPTY_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} No articles matched "climate" in the searched portion. Broaden the query, remove operators, or try synonym terms. ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(notice(result)).toBe(mirrorNotice);
     expect(result.structuredContent).toMatchObject({ articles: [], source: 'gkg_mirror' });
     expect(contentText(result)).toContain(refusedAttemptsLines('empty'));
@@ -993,7 +993,7 @@ describe('gdelt_search_articles DOC source routing', () => {
         { source: 'doc_api', outcome: 'empty' },
         { source: 'gkg_mirror', outcome: 'answered' },
       ],
-      notice: `${MIRROR_STANDS_IN_FOR.empty} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
+      notice: `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.empty} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
     });
   });
 
@@ -1021,6 +1021,7 @@ describe('gdelt_search_articles DOC source routing', () => {
         mirrorAnswers(
           { kind: 'artlist', result: { articles, totalReturned: articles.length } },
           matched,
+          FULL_COVERAGE,
         ),
       );
       doc.answerDoc('refuse');

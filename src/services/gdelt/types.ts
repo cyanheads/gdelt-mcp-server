@@ -110,6 +110,8 @@ export type DocStoodInFor = Extract<
 
 /** A DOC tool call the local GKG mirror answered in DOC's place: the facts its notice discloses. */
 export type MirrorStandIn = {
+  /** Coverage shortfall beyond the publication lag allowed for a relative window. */
+  partial?: DocCoverage;
   standsInFor: DocStoodInFor | 'preferred';
   /** A filter-only plan selects example articles by recency, without keyword relevance. */
   references?: 'newest_first';

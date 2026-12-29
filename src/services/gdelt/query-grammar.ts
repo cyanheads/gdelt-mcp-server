@@ -170,6 +170,29 @@ export function groupBareOr(query: string): OrGrouping {
 const TYPOGRAPHIC_QUOTE = /[“”„‟«»「」『』＂]/g;
 
 /**
+ * The OR scanner must see a phrase as one token, including after a prefix such as near5:.
+ * A straight quote starts or ends literal text even when its partner is missing. Each pair
+ * excludes its own delimiters from the body so unmatched openers cannot rescan a suffix. `”` and
+ * `»` open a phrase in Swedish and Finnish (`”…”`, `»…»`) and `»` in German (`»…«`), but after a
+ * letter or digit they close one (`a»`) or mark inches (`6”`).
+ */
+const PAIRED_QUOTES =
+  /“[^“”]*”|„[^„“”]*[“”]|‟[^‟”]*”|«[^«»]*»|(?<![\p{L}\p{M}\p{N}])(?:”[^“”„‟]*”|»[^»«]*[»«])|「[^「」]*」|『[^『』]*』|＂[^＂]*＂/gu;
+
+/** Normalize pasted phrase delimiters and word apostrophes outside straight-quoted text. */
+export function normalizeQueryQuotes(query: string): string {
+  if (query.search(TYPOGRAPHIC_QUOTE) === -1 && !/[‘’]/.test(query)) return query;
+  const parts = query.split('"');
+  for (const [i, text] of parts.entries()) {
+    if (i % 2 === 1) continue;
+    parts[i] = text
+      .replace(/(?<=[\p{L}\p{M}\p{N}])[‘’]/gu, "'")
+      .replace(PAIRED_QUOTES, (phrase) => `"${phrase.slice(1, -1)}"`);
+  }
+  return parts.join('"');
+}
+
+/**
  * An element OR can join: not `or` itself, and no quote left open. A word with an unpaired
  * typographic quotation mark (`“life or death”`) is one end of a phrase that holds the `or`.
  */

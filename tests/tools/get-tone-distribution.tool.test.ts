@@ -23,6 +23,7 @@ import {
   OVERLOAD_RETRY_SENTENCE,
   PARTIAL_COVERAGE,
   PARTIAL_COVERAGE_LINE,
+  PARTIAL_NOTICE,
   ROUTED_WINDOW,
   refusedAttemptsLines,
   SHORT_WINDOW,
@@ -662,7 +663,7 @@ describe('gdelt_get_tone_distribution DOC source routing', () => {
 
     const result = await runToolContract(gdeltGetToneDistribution, INPUT);
 
-    const mirrorNotice = `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(result.structuredContent).toEqual({
       histogram: [{ ...MIRROR_BIN, referenceCount: 1 }],
       summary: { peakNegativeBin: -3, neutralPct: 0 },
@@ -691,7 +692,7 @@ describe('gdelt_get_tone_distribution DOC source routing', () => {
 
     const result = await runToolContract(gdeltGetToneDistribution, INPUT);
 
-    const mirrorNotice = `${EMPTY_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} No tone data for "climate" in the searched portion. Broaden the query. ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(notice(result)).toBe(mirrorNotice);
     expect(contentText(result)).toContain(refusedAttemptsLines('empty'));
     expect(contentText(result).split('\n')).toContain(`> ${mirrorNotice}`);

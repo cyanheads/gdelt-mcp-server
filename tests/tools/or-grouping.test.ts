@@ -94,6 +94,17 @@ describe('OR outside parentheses', () => {
       .filter((query) => query !== null);
 
   describe.each([...DOC_TOOLS, ...OTHER_TOOLS])('%s', (tool, run) => {
+    it('sends and echoes the normalized phrase before grouping', async () => {
+      const fetch = doc.answerDoc({ body: {} });
+      const result = await run('“life or death” OR sudan’s');
+      const expected = `("life or death" OR sudan's)`;
+      const station = tool.includes('_tv') ? ' station:CNN' : '';
+      expect(sentQueries(fetch)).toEqual([`${expected}${station}`]);
+      expect(result.structuredContent).toMatchObject({ effectiveQuery: expected });
+      expect(contentText(result)).toContain("sudan's)");
+      expect(contentText(result)).not.toMatch(/[“”’]/);
+    });
+
     it('sends, echoes, and discloses a chain of terms as one group', async () => {
       const fetch = doc.answerDoc({ body: {} });
 

@@ -19,6 +19,7 @@ import {
   disposeGdeltResponseCache,
   initGdeltResponseCache,
 } from '@/services/gdelt/gdelt-response-cache.js';
+import { GKG_THEMES_URL, initGdeltThemeService } from '@/services/gdelt/gdelt-theme-service.js';
 import type {
   MirrorCoverage,
   MirrorCoverageStatus,
@@ -89,6 +90,10 @@ export const FULL_COVERAGE: MirrorCoverage = { ...PARTIAL_COVERAGE, missingSlots
 /** The trailer line {@link PARTIAL_COVERAGE} renders as. */
 export const PARTIAL_COVERAGE_LINE =
   '**Coverage:** the mirror answered 2026-10-31T00:00:00Z – 2026-11-01T00:00:00Z of the requested 2026-10-31T00:00:00Z – 2026-11-01T00:00:00Z; 2 15-minute slots missing inside the answered window.';
+
+/** The notice for the same window and its internal gaps. */
+export const PARTIAL_NOTICE =
+  'The GKG mirror searched 2026-10-31T00:00:00Z – 2026-11-01T00:00:00Z of the requested 2026-10-31T00:00:00Z – 2026-11-01T00:00:00Z (UTC). Missing inside that window: 2 15-minute slots. Results apply only to the searched portion. Coverage elsewhere is unknown.';
 
 /** The message the real fetch path gives a DOC request GDELT answers with HTTP 429. */
 export const DOC_429_DETAIL = 'Fetch failed for https://api.gdeltproject.org/…?…. Status: 429';
@@ -224,6 +229,7 @@ export function useRoutedDoc(): {
   beforeEach(() => {
     vi.restoreAllMocks();
     initGdeltPacer(0);
+    initGdeltThemeService(1000);
     initGdeltResponseCache();
     initGdeltDocService(
       {} as never,
@@ -244,10 +250,12 @@ export function useRoutedDoc(): {
 
   return {
     answerDoc(behaviour) {
-      const fetch = vi.fn(async () =>
-        behaviour === 'refuse'
-          ? new Response('Please limit requests to one every 5 seconds.', { status: 429 })
-          : new Response(JSON.stringify(behaviour.body), { status: 200 }),
+      const fetch = vi.fn(async (url: URL | string) =>
+        String(url) === GKG_THEMES_URL
+          ? new Response('NATURAL_DISASTER_EARTHQUAKE\t100\n')
+          : behaviour === 'refuse'
+            ? new Response('Please limit requests to one every 5 seconds.', { status: 429 })
+            : new Response(JSON.stringify(behaviour.body), { status: 200 }),
       );
       vi.stubGlobal('fetch', fetch);
       return fetch;

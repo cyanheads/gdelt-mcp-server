@@ -28,6 +28,7 @@ import {
   OVERLOAD_RETRY_SENTENCE,
   PARTIAL_COVERAGE,
   PARTIAL_COVERAGE_LINE,
+  PARTIAL_NOTICE,
   ROUTED_WINDOW,
   refusedAttemptsLines,
   SHORT_WINDOW,
@@ -1185,7 +1186,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
 
     const result = await runToolContract(gdeltGetCoverageTimeline, INPUT);
 
-    const mirrorNotice = `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(result.structuredContent).toEqual({
       dateResolution: '15min',
       series: [{ label: 'Volume Intensity', data: [POINT], pointCount: 1, peak: POINT }],
@@ -1217,7 +1218,7 @@ describe('gdelt_get_coverage_timeline DOC source routing', () => {
 
     const result = await runToolContract(gdeltGetCoverageTimeline, { ...INPUT, mode: 'tone' });
 
-    const mirrorNotice = `${EMPTY_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} No coverage data found for "climate" in the searched portion. Broaden the query or verify the operators. ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(notice(result)).toBe(mirrorNotice);
     expect(contentText(result)).toContain(refusedAttemptsLines('empty'));
     expect(result.structuredContent).toMatchObject({ dateResolution: '15min' });
@@ -1337,7 +1338,7 @@ describe('gdelt_get_coverage_timeline missing timesteps (#98)', () => {
       'utf8',
     ),
   ) as RawDoc;
-  /** DOC's tone timeline of the same query and window: the same 159 steps, 0 where no article matched. */
+  /** DOC's tone timeline has the same 159 steps and the same zero positions as volume. */
   const QUOKKA_TONE = JSON.parse(
     readFileSync(
       new URL('../fixtures/doc/quokka-timelinetone-20260901-20260908.json', import.meta.url),
@@ -1559,15 +1560,16 @@ describe('gdelt_get_coverage_timeline missing timesteps (#98)', () => {
     doc.answerDoc({ body: QUOKKA_TONE });
 
     const result = await call({ mode: 'tone', limit: 400 });
+    const expected = `${GAP_NOTICE} 158 of 159 returned timesteps have zero tone. This can mean no matching coverage or an average tone of zero. Check unsmoothed volume over the same dates.`;
 
     expect(out(result)).toMatchObject({
       dateResolution: 'hour',
       totalCount: 159,
       missingTimesteps: 10,
-      notice: GAP_NOTICE,
+      notice: expected,
     });
     expect(contentText(result)).toContain('**Missing timesteps:** 10\n');
-    expect(contentText(result)).toContain(`> ${GAP_NOTICE}`);
+    expect(contentText(result)).toContain(`> ${expected}`);
   });
 
   it('leaves a mirror answer with interior holes unchecked', async () => {
@@ -1598,7 +1600,7 @@ describe('gdelt_get_coverage_timeline missing timesteps (#98)', () => {
     expect(out(result)).toMatchObject({ source: 'gkg_mirror', dateResolution: 'hour' });
     expect(out(result)).not.toHaveProperty('missingTimesteps');
     expect(out(result).notice).toBe(
-      `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
+      `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
     );
     for (const offset of [0, 1, 2]) {
       const page = await runToolContract(gdeltGetCoverageTimeline, { ...input, limit: 1, offset });

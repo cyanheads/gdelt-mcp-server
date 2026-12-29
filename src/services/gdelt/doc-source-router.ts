@@ -250,7 +250,7 @@ async function route<T>(
       consulted.answered &&
       coversRequest(consulted.response.coverage, Boolean(params.startDatetime))
     ) {
-      return answerFromMirror(ctx, call, undefined, consulted);
+      return answerFromMirror(ctx, call, params, undefined, consulted);
     }
     const refusal: MirrorRefusal = consulted.answered
       ? {
@@ -269,7 +269,7 @@ async function route<T>(
     const docAttempt = docRefusal(error);
     if (!docAttempt) throw error;
     const consulted = await consultMirror(mirror, readiness, startedAt, ctx);
-    if (consulted.answered) return answerFromMirror(ctx, call, docAttempt, consulted);
+    if (consulted.answered) return answerFromMirror(ctx, call, params, docAttempt, consulted);
     throw refusalError(error, [docAttempt, refusalAttempt(consulted.refusal)], consulted.refusal);
   }
 
@@ -280,7 +280,7 @@ async function route<T>(
   const docAttempt: DocStandInAttempt = { source: 'doc_api', outcome: 'empty' };
   const consulted = await consultMirror(mirror, readiness, startedAt, ctx);
   if (consulted.answered && consulted.response.matched > 0) {
-    return answerFromMirror(ctx, call, docAttempt, consulted);
+    return answerFromMirror(ctx, call, params, docAttempt, consulted);
   }
   ctx.enrich({
     source: 'doc_api',
@@ -361,7 +361,7 @@ async function routeShortWindow<T>(
     outcome: 'window_too_short',
     detail: fault,
   };
-  if (consulted.answered) return answerFromMirror(ctx, call, docAttempt, consulted);
+  if (consulted.answered) return answerFromMirror(ctx, call, params, docAttempt, consulted);
   throw shortWindowError(fault, [docAttempt, refusalAttempt(consulted.refusal)], consulted.refusal);
 }
 
@@ -536,6 +536,7 @@ async function consultMirror(
 function answerFromMirror<T>(
   ctx: Context,
   call: DocCall<T>,
+  params: DocQueryParams,
   docAttempt: DocStandInAttempt | undefined,
   {
     request,
@@ -564,6 +565,7 @@ function answerFromMirror<T>(
     },
     standIn: {
       standsInFor,
+      ...(!coversRequest(coverage, Boolean(params.startDatetime)) && { partial: coverage }),
       ...(plan.filterOnly &&
         (request.kind === 'tonechart' ||
           (request.kind === 'timeline' && request.mode === 'timelinevolinfo')) && {

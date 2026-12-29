@@ -10,7 +10,11 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import { endsWithBareOr, groupBareOr } from '@/services/gdelt/query-grammar.js';
+import {
+  endsWithBareOr,
+  groupBareOr,
+  normalizeQueryQuotes,
+} from '@/services/gdelt/query-grammar.js';
 import { quoteText } from './markdown-escape.js';
 
 /** Matches any string holding a non-whitespace character; emitted as JSON Schema `pattern: "\\S"`. */
@@ -31,14 +35,14 @@ export function queryInputSchema(description: string) {
 export const effectiveQuerySchema = z
   .string()
   .describe(
-    'The query the call ran, for use in follow-up calls: the query given or, when it only joins terms with OR outside parentheses, those terms as one group.',
+    'The query the call ran, after normalizing paired typographic double quotes and word apostrophes outside straight-quoted phrases, and grouping terms joined by bare OR. Reuse it for follow-up calls.',
   );
 
 /** The sentence each query tool's `notice` description carries for {@link EffectiveQuery}'s notice. */
 export const GROUPED_QUERY_NOTE =
   "When the query's terms were joined by OR outside parentheses, the grouped query that ran.";
 
-/** The query a call runs: the one given, or its terms as one OR group and the notice saying so. */
+/** The normalized query, with a notice when the server grouped a bare OR. */
 type EffectiveQuery = { query: string; notice?: string };
 
 /**
@@ -47,7 +51,8 @@ type EffectiveQuery = { query: string; notice?: string };
  * parentheses is refused before it costs a request.
  * @throws McpError `ValidationError` with reason `invalid_query`.
  */
-export function resolveEffectiveQuery(query: string): EffectiveQuery {
+export function resolveEffectiveQuery(input: string): EffectiveQuery {
+  const query = normalizeQueryQuotes(input);
   const grouping = groupBareOr(query);
   switch (grouping.kind) {
     case 'none':

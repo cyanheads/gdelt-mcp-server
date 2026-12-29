@@ -890,9 +890,7 @@ const GDELT_REJECTIONS: ReadonlyArray<{ marker: string; hint: string; api?: stri
   },
   {
     marker: 'illegal character',
-    hint:
-      'A keyword contains a character GDELT reserves. Wrap the term in double quotes to use it ' +
-      'literally, e.g. "f-16".',
+    hint: 'Check for unmatched quotation marks, curly apostrophes or other reserved symbols. Use straight double quotes around a phrase or a hyphenated term such as "f-16".',
   },
 ];
 

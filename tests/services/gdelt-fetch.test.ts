@@ -275,7 +275,7 @@ describe('parseGdeltJson', () => {
           'One or more of your keywords contained an illegal character. ' +
           'To use a dash in a word, place it in quotes like "f-16".',
         apiLabel: 'GDELT DOC',
-        hint: /double quotes/i,
+        hint: /quotation marks.*symbols.*double quotes.*f-16/i,
       },
       {
         /**

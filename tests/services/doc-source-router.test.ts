@@ -934,10 +934,36 @@ describe('DOC refuses', () => {
     answerDoc(() => refused);
     const ctx = createMockContext();
 
-    await settle(routeArticleSearch(SEARCH, ctx));
-
+    const { value } = await settle(routeArticleSearch(SEARCH, ctx));
+    expect(value?.standIn?.partial).toEqual(coverage);
     expect(getEnrichment(ctx)).toMatchObject({ coverage });
   });
+
+  it.each([
+    [45, false],
+    [46, true],
+  ] as const)(
+    'applies the publication allowance at %i minutes only for a relative window',
+    async (minutes, partial) => {
+      const coverage = {
+        ...SEARCH_COVERAGE,
+        answeredEnd: new Date(NOW - minutes * 60_000).toISOString(),
+      };
+      attachMirror({
+        respond: () => ({ outcome: 'answered', answer: MIRROR_ARTLIST, matched: 1, coverage }),
+      });
+      answerDoc(() => refused);
+      const { value } = await settle(routeArticleSearch(SEARCH, createMockContext()));
+      expect(value?.standIn?.partial).toEqual(partial ? coverage : undefined);
+      const explicit = await settle(
+        routeArticleSearch(
+          { ...UNTIMED, startDatetime: '20261031120000', endDatetime: '20261101120000' },
+          createMockContext(),
+        ),
+      );
+      expect(explicit.value?.standIn?.partial).toEqual(coverage);
+    },
+  );
 
   describe('and the mirror cannot answer', () => {
     type Row = {

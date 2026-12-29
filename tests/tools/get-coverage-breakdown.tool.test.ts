@@ -28,6 +28,7 @@ import {
   OVERLOAD_RETRY_SENTENCE,
   PARTIAL_COVERAGE,
   PARTIAL_COVERAGE_LINE,
+  PARTIAL_NOTICE,
   ROUTED_WINDOW,
   refusedAttemptsLines,
   SHORT_WINDOW,
@@ -1205,7 +1206,7 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
 
     const result = await runToolContract(gdeltGetCoverageBreakdown, INPUT);
 
-    const mirrorNotice = `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE} ${EXCLUDED_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE} ${EXCLUDED_SENTENCE}`;
     expect(result.structuredContent).toEqual({
       dateResolution: '15min',
       topSeries: [
@@ -1245,7 +1246,7 @@ describe('gdelt_get_coverage_breakdown DOC source routing', () => {
 
     const result = await runToolContract(gdeltGetCoverageBreakdown, INPUT);
 
-    const mirrorNotice = `${EMPTY_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
+    const mirrorNotice = `${PARTIAL_NOTICE} No breakdown data for "climate" in the searched portion. Broaden the query or verify the operators. ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_NO_MATCH_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`;
     expect(notice(result)).toBe(mirrorNotice);
     expect(contentText(result)).toContain(refusedAttemptsLines('empty'));
     expect(result.structuredContent).toMatchObject({ dateResolution: '15min' });
@@ -1841,7 +1842,7 @@ describe('gdelt_get_coverage_breakdown missing timesteps (#98)', () => {
     expect(summaryOut(result)).toMatchObject({ source: 'gkg_mirror', dateResolution: 'hour' });
     expect(summaryOut(result)).not.toHaveProperty('missingTimesteps');
     expect(summaryOut(result).notice).toBe(
-      `${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
+      `${PARTIAL_NOTICE} ${MIRROR_STANDS_IN_FOR.rate_limited} ${MIRROR_DIVERGENCE_SENTENCE} ${MIRROR_THEME_ROUTE_SENTENCE}`,
     );
   });
 

@@ -166,6 +166,15 @@ const MIRROR_DIVERGENCE = {
 const MIRROR_THEME_ROUTE =
   'GKG themes are tagged on translated articles too, so a theme: element in place of the keyword (identifiers from gdelt_search_themes) reaches non-English coverage the keyword misses.';
 
+/** Lead the notice with the scope of a partial answer, including holes inside matching bounds. */
+export function partialCoverageNotice(coverage: DocCoverage): string {
+  const { answeredStart, answeredEnd, requestedStart, requestedEnd, missingSlots } = coverage;
+  const gaps = missingSlots
+    ? ` Missing inside that window: ${missingSlots} 15-minute ${missingSlots === 1 ? 'slot' : 'slots'}.`
+    : '';
+  return `The GKG mirror searched ${answeredStart} – ${answeredEnd} of the requested ${requestedStart} – ${requestedEnd} (UTC).${gaps} Results apply only to the searched portion. Coverage elsewhere is unknown.`;
+}
+
 /** The notice sentences of an answer the local GKG mirror gave in DOC's place. */
 export function mirrorAnswerNotice({
   standsInFor,

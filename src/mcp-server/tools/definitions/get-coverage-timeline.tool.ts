@@ -15,6 +15,7 @@ import {
   GDELT_DATETIME_PATTERN,
   refineDocTimespan,
 } from '../date-range.js';
+import { DOC_NOTICE_NOTE, docQueryInputSchema, publishDocNotice } from '../doc-notice.js';
 import {
   clampToCap,
   countInputSchema,
@@ -30,17 +31,11 @@ import {
 } from '../markdown-escape.js';
 import { timestepGaps } from '../missing-timesteps.js';
 import { peakOf } from '../peak-of.js';
-import {
-  effectiveQuerySchema,
-  GROUPED_QUERY_NOTE,
-  queryInputSchema,
-  resolveEffectiveQuery,
-} from '../query-input.js';
+import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
 import {
   DOC_EMPTY_RETRY_NOTE,
   docProvenanceEnrichment,
   docProvenanceTrailer,
-  mirrorAnswerNotice,
   mirrorRoutingNote,
 } from '../source-provenance.js';
 
@@ -90,7 +85,7 @@ function renderExpandedPoints(dates: readonly string[]): string {
 
 export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
   title: 'Get GDELT Coverage Timeline',
-  description: `Retrieve a time series showing when news coverage of a topic spiked, or how average tone shifted over time. Use mode "volume" for normalized coverage intensity (% of all global coverage per timestep). Use "volume_raw" for distinct matching-article counts per timestep and norm, the unsmoothed monitored-article denominator; smoothed counts are moving averages. Use mode "volume_with_articles" for the same signal plus the top articles that drove each spike — this is the primary signal-detection mode: a single call reveals both the spike and its cause, avoiding a follow-up gdelt_search_articles call. Use mode "tone" for average sentiment score per timestep (negative = hostile/fearful, positive = celebratory). Date resolution is the one GDELT reports, or else inferred from returned intervals: 15 minutes or hours for short windows, days for longer ones. GDELT answers a timestep without matching coverage with 0 and leaves out a timestep its own data lacks; missingTimesteps counts those left out between the first and last returned. In volume_with_articles mode each timestep carries its first 3 article links and referenceCount, the number of references GDELT supplied (up to ten), not all matching articles; name timesteps' dates in points to get only those timesteps, each with its full supplied list. A response carries limit timesteps (default 10, cap 400); when more remain it returns nextOffset — pass it back as offset with otherwise identical inputs for the next page. Explicit startDatetime/endDatetime windows may predate the last 3 months in "volume" and "tone" modes; "volume_raw" and "volume_with_articles" cover only the last 3 months.${mirrorRoutingNote()}`,
+  description: `Retrieve a time series showing when news coverage of a topic spiked, or how average tone shifted over time. Use mode "volume" for normalized coverage intensity (% of all global coverage per timestep). Use "volume_raw" for distinct matching-article counts per timestep and norm, the unsmoothed monitored-article denominator; smoothed counts are moving averages. Use mode "volume_with_articles" for the same signal plus the top articles that drove each spike — this is the primary signal-detection mode: a single call reveals both the spike and its cause, avoiding a follow-up gdelt_search_articles call. Use mode "tone" for average sentiment score per timestep (negative = hostile/fearful, positive = celebratory). Date resolution is the one GDELT reports, or else inferred from returned intervals: 15 minutes or hours for short windows, days for longer ones. GDELT answers a timestep without matching coverage with 0, so a zero tone may mean no matching coverage or an average tone of zero. Check unsmoothed volume over the same dates. GDELT leaves out a timestep its own data lacks; missingTimesteps counts those left out between the first and last returned. In volume_with_articles mode each timestep carries its first 3 article links and referenceCount, the number of references GDELT supplied (up to ten), not all matching articles; name timesteps' dates in points to get only those timesteps, each with its full supplied list. A response carries limit timesteps (default 10, cap 400); when more remain it returns nextOffset — pass it back as offset with otherwise identical inputs for the next page. Explicit startDatetime/endDatetime windows may predate the last 3 months in all four modes.${mirrorRoutingNote()}`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   errors: [
@@ -143,7 +138,7 @@ export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
 
   input: z
     .object({
-      query: queryInputSchema(
+      query: docQueryInputSchema(
         'Search query using GDELT syntax. Same operators as gdelt_search_articles: phrases, boolean OR in parentheses, sourcecountry:, sourcelang:, domain:, theme: (GKG theme identifiers come from gdelt_search_themes), tone<.',
       ),
       mode: z
@@ -166,14 +161,14 @@ export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
         .regex(GDELT_DATETIME_PATTERN, 'startDatetime must be exactly 14 digits (YYYYMMDDHHMMSS).')
         .optional()
         .describe(
-          `Start datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20240101000000). Must pair with endDatetime; supplying only one of the two is rejected. In "volume" and "tone" modes the window may predate the last 3 months; "volume_raw" and "volume_with_articles" cover only the last 3 months. ${DOC_WINDOW_MINIMUM_NOTE}`,
+          `Start datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20240101000000). Must pair with endDatetime; supplying only one of the two is rejected. In all four modes the window may predate the last 3 months. ${DOC_WINDOW_MINIMUM_NOTE}`,
         ),
       endDatetime: z
         .string()
         .regex(GDELT_DATETIME_PATTERN, 'endDatetime must be exactly 14 digits (YYYYMMDDHHMMSS).')
         .optional()
         .describe(
-          `End datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20240131235959). Must pair with startDatetime; supplying only one of the two is rejected. In "volume" and "tone" modes the window may predate the last 3 months; "volume_raw" and "volume_with_articles" cover only the last 3 months. ${DOC_WINDOW_MINIMUM_NOTE}`,
+          `End datetime in GDELT format YYYYMMDDHHMMSS — exactly 14 digits, no separators (e.g. 20240131235959). Must pair with startDatetime; supplying only one of the two is rejected. In all four modes the window may predate the last 3 months. ${DOC_WINDOW_MINIMUM_NOTE}`,
         ),
       smoothing: z
         .number()
@@ -224,7 +219,7 @@ export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
       .positive()
       .optional()
       .describe(
-        "Timesteps GDELT left out between the first and last timestep of the whole timeline, at dateResolution — gaps in GDELT's data, not zero coverage, which GDELT returns as 0. The notice names each missing run. The same on every page and under points. Omitted when none are missing, and never reported for an answer from the local GKG mirror.",
+        'Timesteps GDELT left out between the first and last timestep of the whole timeline, at dateResolution. A gap is missing GDELT data, not zero coverage, which GDELT returns as 0. The notice names each missing run. The same on every page and under points. Omitted when none are missing, and never reported for an answer from the local GKG mirror.',
       ),
     series: z
       .array(
@@ -343,14 +338,7 @@ export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
       .string()
       .optional()
       .describe(
-        `${GROUPED_QUERY_NOTE} ` +
-          'Guidance when the query matched no coverage in the window — how to broaden the query or ' +
-          'extend the window — or, when this response is one page of several, which timesteps it ' +
-          'returned out of how many. Which timesteps GDELT left out of the timeline (see ' +
-          "missingTimesteps), and what smoothing omits. When the server's local GKG mirror answered " +
-          "(source: gkg_mirror), why, and how its figures differ from the DOC API's. Absent when the " +
-          'query ran as given and the DOC API answered a complete, unsmoothed timeline that fit in ' +
-          'one response.',
+        `On an empty answer, how to broaden the query. Paging, missing timesteps, smoothing and how to interpret zeros in DOC tone. ${GROUPED_QUERY_NOTE} ${DOC_NOTICE_NOTE} On a mirror answer, why it was used and how it differs from DOC. Absent when nothing needs explaining.`,
       ),
     ...docProvenanceEnrichment,
   },
@@ -494,7 +482,9 @@ export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
     const notices: string[] = groupedNotice ? [groupedNotice] : [];
     if (isEmpty) {
       notices.push(
-        `No coverage data found for ${quoteText(query)}. Broaden the query, extend the time window, or verify the query operators are correct.`,
+        standIn?.partial
+          ? `No coverage data found for ${quoteText(query)} in the searched portion. Broaden the query or verify the operators.`
+          : `No coverage data found for ${quoteText(query)}. Broaden the query, extend the time window, or verify the query operators are correct.`,
       );
       if (!standIn) notices.push(DOC_EMPTY_RETRY_NOTE);
       if (input.points?.length) {
@@ -512,8 +502,21 @@ export const gdeltGetCoverageTimeline = tool('gdelt_get_coverage_timeline', {
         `A trailing moving average of width ${input.smoothing} needs that many source steps; leading steps without a full window are omitted and peaks may appear later.${input.mode === 'volume_raw' ? ' Raw-volume norm remains unsmoothed.' : ''}`,
       );
     }
-    if (standIn) notices.push(mirrorAnswerNotice(standIn));
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    if (!standIn && input.mode === 'tone' && !isEmpty) {
+      if ((input.smoothing ?? 0) > 1) {
+        notices.push(
+          'Smoothed tone may include steps without matching coverage. Check unsmoothed volume over the same dates.',
+        );
+      } else {
+        let zeros = 0;
+        for (const { data } of series) for (const point of data) if (point.value === 0) zeros++;
+        if (zeros)
+          notices.push(
+            `${zeros} of ${totalPoints} returned timesteps have zero tone. This can mean no matching coverage or an average tone of zero. Check unsmoothed volume over the same dates.`,
+          );
+      }
+    }
+    await publishDocNotice(ctx, query, notices, standIn, isEmpty);
 
     ctx.log.info('gdelt_get_coverage_timeline completed', {
       seriesCount: series.length,

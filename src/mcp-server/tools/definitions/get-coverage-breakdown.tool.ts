@@ -17,6 +17,7 @@ import {
   GDELT_DATETIME_PATTERN,
   refineDocTimespan,
 } from '../date-range.js';
+import { DOC_NOTICE_NOTE, docQueryInputSchema, publishDocNotice } from '../doc-notice.js';
 import {
   clampToCap,
   countInputSchema,
@@ -26,17 +27,11 @@ import {
 import { escapeMarkdown, quoteText, renderNotice, renderQueryEcho } from '../markdown-escape.js';
 import { timestepGaps } from '../missing-timesteps.js';
 import { peakOf } from '../peak-of.js';
-import {
-  effectiveQuerySchema,
-  GROUPED_QUERY_NOTE,
-  queryInputSchema,
-  resolveEffectiveQuery,
-} from '../query-input.js';
+import { effectiveQuerySchema, GROUPED_QUERY_NOTE, resolveEffectiveQuery } from '../query-input.js';
 import {
   DOC_EMPTY_RETRY_NOTE,
   docProvenanceEnrichment,
   docProvenanceTrailer,
-  mirrorAnswerNotice,
   mirrorRoutingNote,
 } from '../source-provenance.js';
 import { sumValues } from '../sum-values.js';
@@ -192,7 +187,7 @@ export const gdeltGetCoverageBreakdown = tool('gdelt_get_coverage_breakdown', {
 
   input: z
     .object({
-      query: queryInputSchema(
+      query: docQueryInputSchema(
         'Search query using GDELT syntax. Same operators as gdelt_search_articles: phrases, boolean OR in parentheses, sourcecountry:, sourcelang:, domain:, theme: (GKG theme identifiers come from gdelt_search_themes).',
       ),
       breakdownBy: z
@@ -323,15 +318,7 @@ export const gdeltGetCoverageBreakdown = tool('gdelt_get_coverage_breakdown', {
       .string()
       .optional()
       .describe(
-        `${GROUPED_QUERY_NOTE} ` +
-          'Guidance when the query matched no coverage in the window — how to broaden the query or ' +
-          'extend the window — or, when this response is one page of several, which series it ' +
-          'returned out of how many. Which timesteps GDELT left out of the breakdown (see ' +
-          "missingTimesteps), and what smoothing omits. When the server's local GKG mirror answered " +
-          "(source: gkg_mirror), why, how its figures differ from the DOC API's, and how many " +
-          'matching articles a country breakdown left out for having no known source country. Absent ' +
-          'when the query ran as given and the DOC API answered a complete, unsmoothed breakdown ' +
-          'whose every series fit in one response.',
+        `On an empty answer, how to broaden the query. Paging, missing timesteps, smoothing and country matches with unknown outlet locations. ${GROUPED_QUERY_NOTE} ${DOC_NOTICE_NOTE} On a mirror answer, why it was used and how it differs from DOC. Absent when nothing needs explaining.`,
       ),
     ...docProvenanceEnrichment,
   },
@@ -468,7 +455,9 @@ export const gdeltGetCoverageBreakdown = tool('gdelt_get_coverage_breakdown', {
     const notices: string[] = groupedNotice ? [groupedNotice] : [];
     if (isEmpty) {
       notices.push(
-        `No breakdown data for ${quoteText(query)}. Broaden the query, extend the time window, or verify the query operators are correct.`,
+        standIn?.partial
+          ? `No breakdown data for ${quoteText(query)} in the searched portion. Broaden the query or verify the operators.`
+          : `No breakdown data for ${quoteText(query)}. Broaden the query, extend the time window, or verify the query operators are correct.`,
       );
       if (!standIn) notices.push(DOC_EMPTY_RETRY_NOTE);
       if (input.series?.length) {
@@ -486,8 +475,7 @@ export const gdeltGetCoverageBreakdown = tool('gdelt_get_coverage_breakdown', {
         `A trailing moving average of width ${input.smoothing} needs that many source steps; leading steps without a full window are omitted and peaks may appear later.`,
       );
     }
-    if (standIn) notices.push(mirrorAnswerNotice(standIn));
-    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+    await publishDocNotice(ctx, query, notices, standIn, isEmpty);
 
     ctx.log.info('gdelt_get_coverage_breakdown completed', {
       totalSeries: allSeries.length,
