@@ -1,6 +1,6 @@
 /**
  * @fileoverview Pins the registered tool surface: `src/index.ts` hands `createApp()` exactly
- * the eleven live tools after setup, the retired TV trending feature leaves no service path,
+ * the twelve live tools after setup, the retired TV trending feature leaves no service path,
  * and record-list tools no longer advertise withheldCount.
  * @module tests/tools/tool-surface.test
  */
@@ -20,8 +20,10 @@ type Registered = { name: string; enrichment?: Record<string, unknown> };
 /** The tool list `src/index.ts` registers, captured from its `createApp()` call. */
 let registered: Registered[];
 
+await import('@/index.js');
+await import('@/mcp-server/tools/definitions/index.js');
+
 beforeAll(async () => {
-  await import('@/index.js');
   const options = vi.mocked(createApp).mock.calls[0]?.[0];
   if (!options?.setup) throw new Error('createApp must register setup');
   // Service constructors only read server configuration; the fake core performs no I/O.
@@ -32,7 +34,7 @@ beforeAll(async () => {
 afterAll(() => disposeGdeltPacer());
 
 describe('registered tool surface', () => {
-  it('registers exactly the eleven live tools', () => {
+  it('registers exactly the twelve live tools', () => {
     expect(registered.map((definition) => definition.name).sort()).toEqual([
       'gdelt_get_coverage_breakdown',
       'gdelt_get_coverage_timeline',
@@ -42,6 +44,7 @@ describe('registered tool surface', () => {
       'gdelt_get_tv_context',
       'gdelt_list_tv_stations',
       'gdelt_search_articles',
+      'gdelt_search_events',
       'gdelt_search_sentences',
       'gdelt_search_themes',
       'gdelt_search_tv',

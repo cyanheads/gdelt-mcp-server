@@ -6,6 +6,7 @@
 
 import { createApp } from '@cyanheads/mcp-ts-core';
 import { getServerConfig } from './config/server-config.js';
+import { disposeEventService, initEventService } from './services/events/event-service.js';
 import { disposeDocSourceRouter, initDocSourceRouter } from './services/gdelt/doc-source-router.js';
 import { initGdeltContextService } from './services/gdelt/gdelt-context-service.js';
 import { initGdeltDocService } from './services/gdelt/gdelt-doc-service.js';
@@ -37,13 +38,14 @@ await createApp({
   // mid-handler, so no session state is worth holding. MCP_SESSION_MODE still wins when set.
   sessionMode: 'stateless',
   instructions:
-    'Search recent global news with DOC tools and station-specific television archives with TV tools; no API key is required. Resolve theme operators with gdelt_search_themes and station IDs and monitoring dates with gdelt_list_tv_stations before filtering. Investigate recent spikes with gdelt_get_coverage_timeline, then inspect article evidence; investigate historical TV with gdelt_search_tv, then gdelt_get_tv_clips. Article search and timespan cover the last three months; explicit dates reach older windows in the volume and tone timelines, the language and country breakdowns, and the tone distribution. Read what the last 72 hours of English-language coverage said with gdelt_search_sentences, which matches every query term inside one sentence. TV coverage varies by station, so verify the requested dates before interpreting absence. DOC, Context, and TV requests share pacing of at least five seconds; theme lookup uses a separate host. Follow pagination and continuation notices before claiming completeness. Where the server keeps a local GKG mirror, DOC tools may answer from it first for supported field filters over a covered recent window (date or tone sort for articles), when the DOC API refuses a request or returns nothing, or for an explicit window under 30 minutes, and mark those answers source: gkg_mirror.',
+    'Search global news with DOC tools and machine-coded reports by action location with gdelt_search_events. No API key is required. Event search dates select when GDELT added the record in UTC. Check both feeds for gaps. DOC sourcecountry: identifies the outlet using FIPS codes. Resolve theme operators with gdelt_search_themes. Investigate spikes with gdelt_get_coverage_timeline, then inspect article evidence. Article search and DOC timespan cover three months. Explicit dates reach older windows in all four timeline modes, language and country breakdowns and tone distribution. Use volume_with_articles for sample links. Use gdelt_search_sentences to match all terms within one sentence in the last 72 hours of English news. The upstream TV API has moved and the TV tools may be unavailable. For station archives, check IDs and monitoring dates with gdelt_list_tv_stations before gdelt_search_tv and gdelt_get_tv_clips. DOC, Context and TV share a five-second minimum gap. Event files and theme lookup use a separate host. Follow paging and continuation notices. Where a local GKG mirror is enabled, DOC tools may answer from it first for supported filters over a covered recent window (date or tone sort for articles), when DOC refuses or returns nothing, or for explicit windows under 30 minutes. Check source, coverage and missing slots on gkg_mirror answers before interpreting a zero.',
 
   async setup(core) {
     const serverConfig = getServerConfig();
     const definitions = await import('./mcp-server/tools/definitions/index.js');
     tools.push(
       definitions.gdeltSearchArticles,
+      definitions.gdeltSearchEvents,
       definitions.gdeltSearchSentences,
       definitions.gdeltGetCoverageTimeline,
       definitions.gdeltGetToneDistribution,
@@ -57,6 +59,7 @@ await createApp({
     );
     initGdeltPacer(serverConfig.requestDelayMs);
     initGdeltResponseCache();
+    initEventService(serverConfig.requestTimeoutMs);
     initGdeltDocService(core.config, core.storage, serverConfig);
     initGdeltContextService(core.config, core.storage, serverConfig);
     initGdeltTvService(core.config, core.storage, serverConfig);
@@ -77,6 +80,7 @@ await createApp({
    */
   async teardown() {
     disposeDocSourceRouter();
+    disposeEventService();
     disposeGdeltPacer();
     disposeGdeltResponseCache();
     await disposeGkgMirror?.();

@@ -15,14 +15,14 @@ const ServerConfigSchema = z.object({
     .string()
     .url()
     .default('https://api.gdeltproject.org/api/v2')
-    .describe('Base URL for GDELT APIs'),
+    .describe('Base URL for the GDELT DOC, Context and TV APIs.'),
   requestDelayMs: z.coerce
     .number()
     .int()
     .min(0)
     .default(5300)
     .describe(
-      "Minimum milliseconds between API requests to satisfy GDELT's 1 req/5s limit, with headroom above the 5000ms floor for clock jitter",
+      'Minimum gap in milliseconds between DOC, Context and TV requests. The default allows for GDELT’s five-second minimum.',
     ),
   requestTimeoutMs: z.coerce
     .number()
@@ -30,7 +30,7 @@ const ServerConfigSchema = z.object({
     .min(1000)
     .default(60000)
     .describe(
-      'Deadline in milliseconds for a single GDELT request. GDELT is a bulk analytical API over a global news corpus, not a low-latency service — a broad article or timeline query legitimately runs for tens of seconds. The whole call, retries included, is bounded at twice this value',
+      'Per-request timeout in milliseconds. DOC, Context and TV retries share twice this budget. Event downloads use at most five seconds per attempt.',
     ),
   mirrorPath: z
     .string()
