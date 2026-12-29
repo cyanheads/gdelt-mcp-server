@@ -7,14 +7,14 @@
 # Pinned to $BUILDPLATFORM rather than the target platform: `bun run build` emits
 # JavaScript, and only `dist/` crosses into the production stage. Built for the
 # target instead, the non-native leg of a `--platform linux/amd64,linux/arm64`
-# build runs under QEMU, where bun >= 1.4 aborts with a JavaScriptCore allocator
-# assertion and fails the multi-arch push.
+# build runs under QEMU, which is slow, and where Bun 1.4 aborts with a
+# JavaScriptCore allocator assertion that fails the multi-arch push.
 #
 # The constraint this assumes: the build stage produces platform-independent
 # output. A stage that compiles a native addon needs the target-arch toolchain
 # and cannot cross-compile this way — drop the flag there.
 # ==============================================================================
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.4 AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0 AS build
 
 WORKDIR /usr/src/app
 
@@ -41,15 +41,15 @@ RUN bun run build
 #
 # Installs the production dependency tree for the target platform. Every step
 # here can run JavaScript — bunfig.toml's security scanner runs as a Bun
-# program, and so do the OTel and musl-prune scripts — so the stage runs on
-# $BUILDPLATFORM and cross-installs with `--os`/`--cpu`, which pick each
-# platform-specific optional dependency for the target. Only `node_modules`
-# leaves this stage.
+# program, and so does the OTel script — so the stage runs on $BUILDPLATFORM and
+# cross-installs with `--os`/`--cpu`/`--libc`, which pick each platform-specific
+# optional dependency (native bindings such as DuckDB's) for the target. Only
+# `node_modules` leaves this stage.
 #
 # A clean image rather than `FROM build`: the build stage's node_modules holds
 # devDependencies.
 # ==============================================================================
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.4 AS deps
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0 AS deps
 
 WORKDIR /usr/src/app
 
@@ -80,9 +80,12 @@ RUN case "$TARGETARCH" in \
 # SDKs, parsers) that Bun would otherwise auto-install. Anything this server
 # actually imports belongs in its own `dependencies`, so nothing needed at
 # runtime is lost.
+# `--libc=glibc` skips the musl build of a native dependency that publishes both
+# (DuckDB's bindings, for one); the runtime image is Debian. On an Alpine runtime
+# image, pass `--libc=musl` here and to the OTel script below.
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     bun install --production --omit=peer --frozen-lockfile --ignore-scripts \
-      --os="$TARGETOS" --cpu="$(cat .bun-cpu)"
+      --os="$TARGETOS" --cpu="$(cat .bun-cpu)" --libc=glibc
 
 # Conditionally install OpenTelemetry optional peer dependencies (Tier 3).
 # Installed by default. Omit them for a leaner image at build time
@@ -93,16 +96,8 @@ COPY scripts/install-otel.ts ./scripts/
 ARG OTEL_ENABLED=true
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     if [ "$OTEL_ENABLED" = "true" ]; then \
-      bun scripts/install-otel.ts --os="$TARGETOS" --cpu="$(cat .bun-cpu)"; \
+      bun scripts/install-otel.ts --os="$TARGETOS" --cpu="$(cat .bun-cpu)" --libc=glibc; \
     fi
-
-# `--os`/`--cpu` have no libc counterpart, so a native dependency published in
-# glibc and musl variants installs both. The runtime image is Debian (glibc)
-# and never loads the musl copy; the script deletes every package whose own
-# `libc` admits only musl. It follows every install, since a later
-# `bun install` restores what it removes.
-COPY scripts/prune-musl-packages.ts ./scripts/
-RUN bun scripts/prune-musl-packages.ts
 
 # The seeded scanner served only the installs above; keep it out of the image.
 RUN rm -rf node_modules/@socketsecurity/bun-security-scanner
@@ -116,20 +111,12 @@ RUN rm -rf node_modules/@socketsecurity/bun-security-scanner
 # dependencies and build artifacts. Its only Bun invocations are HEALTHCHECK
 # and CMD, which run on the real target at container start.
 # ==============================================================================
-FROM oven/bun:1.4.4-slim AS production
+FROM oven/bun:1.5.0-slim AS production
 
 WORKDIR /usr/src/app
 
 # Set the environment to production for performance.
 ENV NODE_ENV=production
-
-# OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
-ARG APP_VERSION
-LABEL org.opencontainers.image.title="gdelt-mcp-server"
-LABEL org.opencontainers.image.description="Search and analyze global news coverage and US television transcripts from the GDELT Project's real-time APIs via MCP."
-LABEL org.opencontainers.image.licenses="Apache-2.0"
-LABEL org.opencontainers.image.version="${APP_VERSION}"
-LABEL org.opencontainers.image.source="https://github.com/cyanheads/gdelt-mcp-server"
 
 # The manifest comes from the build context: the deps stage's copy was rewritten
 # by the OTel install, and the runtime reads only its name, version, type, and
@@ -188,6 +175,19 @@ EXPOSE ${MCP_HTTP_PORT}
 
 # Health check using a bun-native fetch (slim image ships no curl/wget)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 CMD bun -e "fetch('http://localhost:'+(process.env.MCP_HTTP_PORT??'3010')+'/healthz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+# OCI metadata comes last so a new build date or revision preserves cached RUN layers.
+ARG APP_VERSION
+ARG BUILD_DATE
+ARG VCS_REF
+LABEL org.opencontainers.image.title="gdelt-mcp-server"
+LABEL org.opencontainers.image.description="Search global news coverage, reported events by location and US TV transcripts from the GDELT Project via MCP."
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+LABEL org.opencontainers.image.source="https://github.com/cyanheads/gdelt-mcp-server"
+LABEL org.opencontainers.image.url="https://github.com/cyanheads/gdelt-mcp-server"
+LABEL org.opencontainers.image.version="${APP_VERSION}"
+LABEL org.opencontainers.image.created="${BUILD_DATE}"
+LABEL org.opencontainers.image.revision="${VCS_REF}"
 
 # The command to start the server
 CMD ["bun", "run", "dist/index.js"]
