@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.11.0](changelog/0.11.x/0.11.0.md) — 2026-12-29
+
+New gdelt_search_events tool finds reported actions by location, actor and CAMEO category. Mirror domain: filters reach subdomains, and DOC notices explain country codes and partial coverage.
+
 ## [0.10.4](changelog/0.10.x/0.10.4.md) — 2026-12-26
 
 A ready GKG mirror now answers covered field filters before DOC. Theme matching preserves hyphens, and incomplete feed slots no longer contribute to results.

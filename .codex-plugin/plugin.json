@@ -1,6 +1,6 @@
 {
   "name": "gdelt-mcp-server",
-  "version": "0.10.4",
+  "version": "0.11.0",
   "description": "Search GDELT news coverage, reported events by location and US TV transcripts.",
   "author": {
     "name": "cyanheads",

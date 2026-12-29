@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/gdelt-mcp-server",
-  "version": "0.10.4",
+  "version": "0.11.0",
   "description": "Search global news coverage, reported events by location and US TV transcripts from the GDELT Project via MCP. STDIO or Streamable HTTP.",
   "mcpName": "io.github.cyanheads/gdelt-mcp-server",
   "type": "module",

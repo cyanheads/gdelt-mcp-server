@@ -1,6 +1,6 @@
 # gdelt-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 14:43:27
+Generated on: 2026-12-29 17:54:58
 
 ```text
 gdelt-mcp-server/
@@ -26,6 +26,7 @@ gdelt-mcp-server/
 ├── changelog/
 │   ├── 0.1.x/
 │   ├── 0.10.x/
+│   ├── 0.11.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
@@ -147,7 +148,6 @@ gdelt-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -172,11 +172,13 @@ gdelt-mcp-server/
 │   │       │   ├── index.ts
 │   │       │   ├── list-tv-stations.tool.ts
 │   │       │   ├── search-articles.tool.ts
+│   │       │   ├── search-events.tool.ts
 │   │       │   ├── search-sentences.tool.ts
 │   │       │   ├── search-themes.tool.ts
 │   │       │   └── search-tv.tool.ts
 │   │       ├── context-window.ts
 │   │       ├── date-range.ts
+│   │       ├── doc-notice.ts
 │   │       ├── limit-clamp.ts
 │   │       ├── markdown-escape.ts
 │   │       ├── missing-timesteps.ts
@@ -189,6 +191,11 @@ gdelt-mcp-server/
 │   │       ├── tv-covered-window.ts
 │   │       └── window-clamp.ts
 │   ├── services/
+│   │   ├── events/
+│   │   │   ├── action-countries.ts
+│   │   │   ├── cameo.ts
+│   │   │   ├── event-rows.ts
+│   │   │   └── event-service.ts
 │   │   ├── gdelt/
 │   │   │   ├── date-resolution.ts
 │   │   │   ├── doc-source-router.ts
@@ -242,6 +249,7 @@ gdelt-mcp-server/
 │   │   │   ├── helene-cnn-wordcloud-20240927220000-20240928000000.json
 │   │   │   ├── impeachment-cnn-timelinevol-raw-20161201000000-20191201000000.json
 │   │   │   └── impeachment-cnn-timelinevol-raw-month-20161201000000-20191130235959.json
+│   │   ├── event-rows.tsv
 │   │   ├── gkg-themes-excerpt.txt
 │   │   └── tv-station-catalog.json
 │   ├── helpers/
@@ -272,6 +280,7 @@ gdelt-mcp-server/
 │   │   ├── gdelt-tv-service.test.ts
 │   │   ├── gkg-feed.test.ts
 │   │   ├── gkg-mirror-client.test.ts
+│   │   ├── gkg-mirror-deadlines.test.ts
 │   │   ├── gkg-mirror-queries.test.ts
 │   │   ├── gkg-mirror-startup.test.ts
 │   │   ├── gkg-mirror-store.test.ts
@@ -279,9 +288,11 @@ gdelt-mcp-server/
 │   │   ├── query-grammar.test.ts
 │   │   └── request-contract.test.ts
 │   └── tools/
+│       ├── blank-dates.test.ts
 │       ├── context-window.test.ts
 │       ├── count-limits.test.ts
 │       ├── date-range.test.ts
+│       ├── doc-notices.test.ts
 │       ├── error-propagation.test.ts
 │       ├── get-coverage-breakdown.tool.test.ts
 │       ├── get-coverage-timeline.tool.test.ts
@@ -293,11 +304,13 @@ gdelt-mcp-server/
 │       ├── list-tv-stations.tool.test.ts
 │       ├── markdown-escape.test.ts
 │       ├── markdown-render.ts
+│       ├── mirror-results.test.ts
 │       ├── missing-timesteps.test.ts
 │       ├── or-grouping.test.ts
 │       ├── peak-of.test.ts
 │       ├── query-input.test.ts
 │       ├── search-articles.tool.test.ts
+│       ├── search-events.tool.test.ts
 │       ├── search-sentences.tool.test.ts
 │       ├── search-themes.tool.test.ts
 │       ├── search-tv.tool.test.ts
