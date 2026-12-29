@@ -1,6 +1,6 @@
 # gdelt-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 17:54:58
+Generated on: 2026-12-29 18:13:31
 
 ```text
 gdelt-mcp-server/
@@ -270,6 +270,7 @@ gdelt-mcp-server/
 │   │   ├── doc-query-compiler.test.ts
 │   │   ├── doc-source-router-startup.test.ts
 │   │   ├── doc-source-router.test.ts
+│   │   ├── event-rows.test.ts
 │   │   ├── gdelt-context-service.test.ts
 │   │   ├── gdelt-doc-service.test.ts
 │   │   ├── gdelt-fetch-cache.test.ts
@@ -284,6 +285,7 @@ gdelt-mcp-server/
 │   │   ├── gkg-mirror-queries.test.ts
 │   │   ├── gkg-mirror-startup.test.ts
 │   │   ├── gkg-mirror-store.test.ts
+│   │   ├── gkg-mirror-worker.test.ts
 │   │   ├── languages.test.ts
 │   │   ├── query-grammar.test.ts
 │   │   └── request-contract.test.ts
